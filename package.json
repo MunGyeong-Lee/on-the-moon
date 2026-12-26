@@ -8,9 +8,9 @@
   "dev": "electron-vite dev",
   "build": "tsc --noEmit && electron-vite build",
   "start": "electron .",
-  "test": "npm run smoke",
+  "test": "vitest run",
   "package:mac": "npm run build && electron-packager . 'On The Moon' --platform=darwin --out=dist --ignore='^/(src|dist|.codex|tests|.git)(/|$)' --overwrite",
-  "smoke": "npm run build && node --input-type=module -e \"import { _electron } from 'playwright-core'; import assert from 'node:assert/strict'; import { mkdtempSync, rmSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path'; const dir = mkdtempSync(join(tmpdir(), 'moon-smoke-')); let app; try { app = await _electron.launch({ args: ['.', '--user-data-dir=' + dir], env: { ...process.env, ELECTRON_RENDERER_URL: '' } }); const page = await app.firstWindow({ timeout: 15000 }); await page.getByRole('heading', { name: 'On The Moon' }).waitFor({ timeout: 10000 }); assert.equal(await page.title(), 'On The Moon'); assert.ok(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible())); } finally { await app?.close(); rmSync(dir, { recursive: true, force: true }); }\""
+  "smoke": "npm run build && node tests/smoke.mjs"
  },
  "dependencies": {
   "@xterm/xterm": "^6.0.0",

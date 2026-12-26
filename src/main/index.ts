@@ -1,12 +1,18 @@
 import { app, BrowserWindow, dialog, session } from 'electron'
 import { join } from 'node:path'
 
+import { createHandle, registerStorage } from './common/ipc'
+import { createAppState, openStorage } from './infrastructure/database/storage'
+
 async function openWindow() {
+  const db = openStorage(app.getPath('userData'))
+  app.once('will-quit', () => db.close())
   const window = new BrowserWindow({
     width: 1440, height: 920, minWidth: 1080, minHeight: 680,
     backgroundColor: '#141522', show: false,
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false }
   })
+  registerStorage(createHandle(window), createAppState(db))
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', event => event.preventDefault())
 
@@ -19,7 +25,7 @@ async function openWindow() {
 }
 
 function showStartupError() {
-  dialog.showErrorBox('On The Moon 시작 오류', '앱 화면을 불러오지 못했습니다. 설치 상태를 확인해 주세요.')
+  dialog.showErrorBox('On The Moon 시작 오류', '앱을 시작하지 못했습니다. 설치 상태와 데이터 폴더 권한을 확인해 주세요.')
   app.exit(1)
 }
 
