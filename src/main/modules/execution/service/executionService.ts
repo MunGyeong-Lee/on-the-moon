@@ -323,6 +323,8 @@ export function createRuns(
           messageId: root.id, response: root.response, provider: model.provider })
         const step = run.steps[0]
         run.steps = [step]
+        step.id = assignment.stepId
+        step.dependsOn = [...assignment.parentStepIds]
         step.name = assignment.task.id
         startStep(run, step)
         save(run)

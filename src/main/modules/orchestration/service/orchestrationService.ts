@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { apply, discard } from '../../../infrastructure/git/review'
 import { git, reopen } from '../../../infrastructure/git/worktrees'
 import type { createReviewRepository, PendingReview } from '../repository/reviewRepository'
@@ -25,7 +25,7 @@ export function registerInbox(repository: Inbox, notify: (id: number) => void) {
 }
 
 type Ports = {
-  execute(assignment: Assignment & { cwd?: string }, send: (message: WorkerMessage | WorkerReport) => Promise<void>,
+  execute(assignment: Assignment & { cwd?: string; stepId: string; parentStepIds: string[] }, send: (message: WorkerMessage | WorkerReport) => Promise<void>,
     reportApproval: (decisionId: string) => void): Promise<void>
   relay(message: MainMessage): Promise<void>
   decide(message: MainMessage & { kind: 'decision' }): Promise<void>
@@ -41,6 +41,8 @@ export function createOrchestration(ports: Ports, limit: number | (() => number)
     if (!project.trim() || !sessionId.trim() || !messageId.trim()) throw new Error('요청 식별자 누락')
     validatePlan(tasks)
     const context = { project, sessionId, messageId }
+    // A repeated submission can reuse task names, never execution step IDs.
+    const steps = new Map(tasks.map(task => [task.id, randomUUID()]))
     const previous = tails.get(project) ?? Promise.resolve()
     const result = previous.then(() => schedule(tasks, typeof limit === 'number' ? limit : limit(), task => {
       const from = task.id
@@ -49,7 +51,10 @@ export function createOrchestration(ports: Ports, limit: number | (() => number)
         const id = inbox.repository.save({ ...context, from, kind, text })
         try { inbox.notify(id) } catch { /* Durable reports remain available after window teardown. */ }
       }
-      return ports.execute({ ...context, task: structuredClone(task) }, async message => {
+      return ports.execute({
+        ...context, task: structuredClone(task), stepId: steps.get(from)!,
+        parentStepIds: task.dependsOn.map(id => steps.get(id)!)
+      }, async message => {
         if (message.kind === 'decision' || message.kind === 'completed' || message.kind === 'error') {
           if (inbox || message.kind !== 'decision') deliver(message)
           if (message.kind !== 'decision') return
