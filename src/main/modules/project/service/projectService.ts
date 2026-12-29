@@ -1,4 +1,5 @@
-import { lstatSync } from 'node:fs'
+import type { VerificationSettings } from '../../../../shared'
+import { lstatSync, realpathSync } from 'node:fs'
 import { isAbsolute, join, sep } from 'node:path'
 import type { createProjectRepository } from '../repository/projectRepository'
 import { randomUUID } from 'node:crypto'
@@ -57,7 +58,44 @@ export function createProjects(repo: ReturnType<typeof createProjectRepository>)
       choosing.delete(project)
     }
   }
-  return { ensure, find, getWorkspace, chooseWorkspace, resolveWorkspace }
+  function getVerification(project: string): VerificationSettings | null {
+    getWorkspace(project)
+    const stored = repo.verification(project)
+    if (stored === undefined) return null
+    try {
+      return verificationSettings(JSON.parse(stored))
+    } catch {
+      throw new Error('저장된 검증 명령을 확인하세요.')
+    }
+  }
+
+  function saveVerification(project: string, value: unknown): VerificationSettings | null {
+    getWorkspace(project)
+    const settings = value === null ? null : verificationSettings(value)
+    repo.saveVerification(project, settings && JSON.stringify(settings))
+    return settings
+  }
+
+  return { ensure, find, getWorkspace, chooseWorkspace, resolveWorkspace, getVerification, saveVerification }
+}
+
+function verificationSettings(value: unknown): VerificationSettings {
+  const invalid = new Error('검증 명령과 인자를 확인하세요.')
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 3)
+    throw invalid
+  const { enabled, file, args } = value as Partial<VerificationSettings>
+  if (typeof enabled !== 'boolean' || typeof file !== 'string' || file.length > 4096 ||
+      !/^\/(?:usr\/)?bin\/[a-zA-Z0-9._+-]+$/.test(file) || !Array.isArray(args) || args.length > 128 ||
+      [...args].some(arg => typeof arg !== 'string' || arg.length > 4096 || /[\x00-\x1f\x7f]/.test(arg)))
+    throw invalid
+  try {
+    const tool = lstatSync(file)
+    if (!tool.isFile() || realpathSync(file) !== file || tool.uid !== 0 ||
+        (tool.mode & 0o6022) !== 0 || (tool.mode & 0o111) === 0) throw invalid
+  } catch {
+    throw invalid
+  }
+  return { enabled, file, args: [...args] }
 }
 
 function directoryIdentity(path: string) {
