@@ -13,8 +13,8 @@ type Request = { project: string; rootId: string; directory: string; model: Mode
 type Approval = Request & { runId: string; preset: string }
 
 export function createCodingService(
-  runs: ReturnType<typeof createRuns>, projects: ReturnType<typeof createProjects>,
-  models: () => Model[], budget: ReturnType<typeof createBudget>, metrics: ReturnType<typeof createMetrics>,
+  runs: ReturnType<typeof createRuns>, projects: Pick<ReturnType<typeof createProjects>, 'resolveWorkspace'>,
+  models: () => Model[], budget: Pick<ReturnType<typeof createBudget>, 'check'>, metrics: Pick<ReturnType<typeof createMetrics>, 'record'>,
   decisions: DecisionStore, shutdown: AbortSignal
 ) {
   const pending = new Map<string, Request>()
@@ -57,7 +57,7 @@ export function createCodingService(
     }
   }, undefined, {
     projects,
-    async approve({ task, runId, sessionId }, directory) {
+    async approve({ task, runId, sessionId }, directory, reportWaiting) {
       const request = pending.get(task.id)
       if (!request || !runId || directory !== request.directory || !await isRepository(directory)) return false
       validate(request)
@@ -72,6 +72,8 @@ export function createCodingService(
         modelId: request.model.id, provider: request.model.provider, mode: request.model.mode}
       const [record] = decisions.receive(sessionId, runId, 'CLI 격리 편집 · ' + runId, action, request.model.id, binding)
       if (permission === 'waiting') {
+        if (record.status !== 'waiting') return false
+        reportWaiting()
         if (!await decisions.waitForApproval(sessionId, runId, shutdown)) {
           failures.set(task.id, '편집 승인을 취소했습니다.')
           return false
@@ -114,6 +116,8 @@ export function createCodingService(
 
   const jobs = new Set<Promise<void>>()
   return {
+    pendingReports: queue.pendingReports,
+    markProcessed: queue.markProcessed,
     async request(project: string, rootId: string) {
       shutdown.throwIfAborted()
       const job = edit(project, rootId)
