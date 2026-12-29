@@ -917,3 +917,61 @@ it('summarizes measured context before the next conversation and charges its own
   expect(queue.list().find(row=>row.id===first)?.response).toBe('private answer')
   queue.close()
 })
+
+it('restores only an unclaimed AI owner on explicit retry after reopening SQLite', async ({ onTestFinished }) => {
+  const directory = mkdtempSync(join(tmpdir(), 'ai-owner-'))
+  onTestFinished(() => rmSync(directory, { recursive: true, force: true }))
+  const path = join(directory, 'approval.db')
+  const run = vi.fn(async () => ({ text: 'ok', tokens: 1 }))
+  const models = () => [{ id: 'a', provider: 'openai', mode: 'cli' } as const]
+  const check = vi.fn<NonNullable<Parameters<typeof createRuns>[7]>['check']>(() => null)
+  const request = { kind: 'execution', action: 'command' } as const
+  function open() {
+    db = new DatabaseSync(path)
+    db.exec(`CREATE TABLE IF NOT EXISTS projects(name TEXT PRIMARY KEY);
+      INSERT OR IGNORE INTO projects VALUES ('A');
+      CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, project TEXT);
+      INSERT OR IGNORE INTO sessions VALUES ('home','A'),('one','A')`)
+    const store = createDecisionStore(db, models)
+    const queue = createRuns(createExecutionRepository(db), { run, list: models }, () => {},
+      sessions, agents, store, undefined, { check })
+    return { store, queue, close() { queue.close(); db.close() } }
+  }
+  function register() {
+    const { store, queue, close } = open()
+    const create = () => queue.startAi('a', 'original', 'home', request).decisionId!
+    const id = create()
+    const waiting = create()
+    const legacy = create()
+    store.respond('home', id, 'approve')
+    store.respond('home', legacy, 'approve')
+    db.prepare('DELETE FROM decision_ai_owners WHERE requestId=?').run(legacy)
+    close()
+    return { id, waiting, legacy }
+  }
+  const { id, waiting, legacy } = register()
+  const restored = open()
+  const retry = (key: string, prompt = 'original', session = 'home') =>
+    restored.queue.resumeAi(key, undefined, 'a', prompt, session, request, 'A')
+  await Promise.resolve()
+  expect(restored.queue.list()).toEqual([])
+  expect(() => retry(waiting)).toThrow()
+  expect(() => retry(legacy)).toThrow(/소유권/)
+  expect(() => retry('invalid')).toThrow()
+  expect(() => retry(id, 'original', 'one')).toThrow()
+  expect(() => retry(id, 'changed')).toThrow()
+  for (const reason of ['limit', 'unknown'] as const) {
+    check.mockReturnValueOnce(reason)
+    expect(() => retry(id)).toThrow(/예산/)
+    expect(check).toHaveBeenLastCalledWith('A', id, 'cli')
+  }
+  expect(run).not.toHaveBeenCalled()
+  expect(retry(id)).toEqual({ decisionId: id, runId: id })
+  expect(() => retry(id)).toThrow()
+  await vi.waitFor(() => expect(restored.queue.list()[0].status).toBe('completed'))
+  restored.close()
+  const again = open()
+  expect(() => again.queue.resumeAi(id, undefined, 'a', 'original', 'home', request, 'A')).toThrow()
+  expect(run).toHaveBeenCalledOnce()
+  again.queue.close()
+})
