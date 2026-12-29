@@ -2,6 +2,10 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { BudgetAlert, Moon } from '../shared'
 
 const moon: Moon = {
+  context: {
+    get: session => ipcRenderer.invoke('context:get', session),
+    setAutoCompress: (session, enabled) => ipcRenderer.invoke('context:setAutoCompress', session, enabled)
+  },
   orchestration: {
     pendingReports: project => ipcRenderer.invoke('orchestration:pendingReports', project),
     markProcessed: (project, id) => ipcRenderer.invoke('orchestration:markProcessed', project, id),

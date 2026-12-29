@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import { createAppState, openStorage } from './infrastructure/database/storage'
 import { createHandle, registerStorage } from './common/ipc'
 import { createProjectRepository } from './modules/project/repository/projectRepository'
+import { registerContextController } from './modules/context/controller/contextController'
+import { createContextService } from './modules/context/service/contextService'
 import { registerProjectController } from './modules/project/controller/projectController'
 import { createProjects } from './modules/project/service/projectService'
 import { createConversationRepository } from './modules/conversation/repository/conversationRepository'
@@ -114,6 +116,7 @@ else {
     registerModelController(handle, providers, changed)
     registerDecisionController(handle, decisions, changed)
     registerExecutionController(handle, runs)
+    registerContextController(handle, createContextService(db), sessions, runs)
     registerOrchestrationController(handle, runs, edit)
     function originalTask(project: string | null, id: string) {
       if (!id) return id

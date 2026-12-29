@@ -8,7 +8,7 @@ import { createRoot } from 'react-dom/client'
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { ArrowUp, Bot, Folder, MessageSquare, MoonStar, Plus, Settings2, Square, SquarePen, X } from 'lucide-react'
-import type { Model, ModelSelection, Run, Agent, ResumeCheck, BudgetSummary } from '../shared'
+import type { ContextSession, ContextState, Model, ModelSelection, Run, Agent, ResumeCheck, BudgetSummary } from '../shared'
 import { Models, label } from './Models'
 import { active, Badge, Flow } from './Flow'
 import './style.css'
@@ -27,6 +27,47 @@ const api=window.moon
 const errorText=(e:unknown)=>e instanceof Error?e.message:'처리 중 오류가 발생했습니다.'
 
 const isOriginal=(r:Run)=>(r.messageId??r.id)===r.id
+
+function ContextUsage({project,sessionId,kind}:ContextSession){
+  const [state,setState]=useState<ContextState>()
+  const [error,setError]=useState('')
+  const [saving,setSaving]=useState(false)
+  const version=useRef(0)
+  useEffect(()=>{
+    async function refresh(){
+      const request=++version.current
+      try{
+        const next=await api.context.get({project,sessionId,kind})
+        if(request===version.current){setState(next);setError('')}
+      }catch(e){
+        if(request===version.current){setState(undefined);setError(errorText(e))}
+      }
+    }
+    const off=api.onChanged(refresh)
+    void refresh()
+    return ()=>{version.current++;off()}
+  },[project,sessionId,kind])
+  async function toggle(enabled:boolean){
+    const request=++version.current
+    if(!state)return
+    setSaving(true)
+    setState({...state,autoCompress:enabled})
+    try{
+      const next=await api.context.setAutoCompress({project,sessionId,kind},enabled)
+      if(request===version.current){setState(next);setError('')}
+    }catch(e){if(request===version.current){setState(state);setError(errorText(e))}}
+    finally{setSaving(false)}
+  }
+  const percent=state?.contextPercent
+  return <>
+    <output aria-label="세션 컨텍스트">{percent==null?'미제공':Math.round(percent)+'%'}</output>
+    <label className="row" style={{whiteSpace:'nowrap'}}>
+      <input type="checkbox" style={{width:14,flexShrink:0,margin:0}} checked={state?.autoCompress??false}
+        disabled={!state||saving} onChange={e=>void toggle(e.target.checked)}/>자동 압축
+    </label>
+    {error&&<span role="alert">{error}</span>}
+  </>
+}
 
 function ResumePanel({run,session,project,busy,resume}:{
   run:Run;session:string;project:string;busy:boolean;resume:()=>void
@@ -106,6 +147,10 @@ function App(){
     return !!original && belongs(original)===belongs(item)
   }
   const run=projectRuns.find(r=>r.id===focus)??runs.at(-1)??projectRuns.at(-1)
+  const [contextKind,setContextKind]=useState<ContextSession['kind']>('conversation')
+  const worker=run && belongs(run)===current && !isOriginal(run) ? run : undefined
+  const kind=contextKind==='worker'&&!worker?'conversation':contextKind
+  const contextId=kind==='worker'&&worker?worker.id:current
   const [defaults,setDefaults]=useState<Record<string,string>>({})
   const selected=sessionModels[current]??''
   const defaultId=Object.hasOwn(defaults,agent.role)?defaults[agent.role]:''
@@ -243,7 +288,16 @@ function App(){
       <button onClick={()=>showSettings(true)}><Settings2/>모델 설정<span className="push">{models.length}</span></button>
     </nav>
     <main>
-      <header><span>{project}</span> / <strong>{title(session)}</strong></header>
+      <header><span>{project}</span> / <strong>{title(session)}</strong>
+        <div className="row push" style={{flexShrink:0}}>
+          <select style={{width:'auto'}} aria-label="컨텍스트 세션" value={kind} onChange={e=>setContextKind(e.target.value as ContextSession['kind'])}>
+            <option value="conversation">대화</option>
+            <option value="main">메인</option>
+            <option value="worker" disabled={!worker}>작업</option>
+          </select>
+          <ContextUsage key={JSON.stringify([project,kind,contextId])} project={project} kind={kind} sessionId={contextId}/>
+        </div>
+      </header>
       <div className="scroll chat">
         {chatRuns.length===0?<div className="welcome">
           <div className="orbit"><MoonStar/></div>
