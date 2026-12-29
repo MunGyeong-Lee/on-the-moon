@@ -704,8 +704,10 @@ echo mock-response
           sendChange()
         })
       },
-      refresh() {
+      refresh(target) {
         snapshot = [...records, {...otherRun, status:'completed'}]
+        if (target) snapshot.push({...records[0], ...target, id:'project-b1', messageId:'project-b1',
+          prompt:'질문 B1', response:'답변 B1', status:'completed', contextPercent:42})
         sendChange()
       }
     }
@@ -723,12 +725,35 @@ echo mock-response
   await again.locator('footer').getByText('대기 0건', {exact:true}).waitFor()
   const missingUsage = ['실행 0건','대기 0건','컨텍스트 미제공','토큰 미제공','예상 비용 미제공']
   assert.deepEqual(await statusFields.allTextContents(), missingUsage)
-  await app.evaluate(() => globalThis.statusRace.release())
-  await again.evaluate(async () => {
-    await window.moon.listRuns()
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-  })
+  async function releaseLateResponse() {
+    await app.evaluate(() => globalThis.statusRace.release())
+    await again.evaluate(async () => {
+      await window.moon.listRuns()
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+    })
+  }
+  await releaseLateResponse()
   assert.deepEqual(await statusFields.allTextContents(), missingUsage)
+
+  await statusSession('상태 A').click()
+  await again.locator('footer').getByText('컨텍스트 35%', {exact:true}).waitFor()
+  await app.evaluate(() => globalThis.statusRace.hold())
+  await statusSession(project).click()
+  await again.locator('main header span').getByText(project, {exact:true}).waitFor()
+  await app.evaluate((_, target) => globalThis.statusRace.refresh(target), {project, sessionId})
+  await again.locator('footer').getByText('컨텍스트 42%', {exact:true}).waitFor()
+  async function checkProjectB() {
+    assert.deepEqual(await again.locator('nav button.active').allTextContents(), [project, '질문 B1'])
+    assert.deepEqual(await again.locator('main header span, main header strong').allTextContents(), [project, '질문 B1'])
+    assert.deepEqual(await again.locator('main article .prompt, main article .answer').allTextContents(), ['질문 B1', '답변 B1'])
+    const selection = again.getByLabel('실행 선택', {exact:true})
+    assert.equal(await selection.inputValue(), 'project-b1')
+    assert.deepEqual(await selection.locator('option').allTextContents(), ['1. [완료] 질문 B1'])
+    assert.deepEqual(await statusFields.allTextContents(), ['실행 0건','대기 0건','컨텍스트 42%','0 토큰','예상 비용 0 USD'])
+  }
+  await checkProjectB()
+  await releaseLateResponse()
+  await checkProjectB()
 
   assert.deepEqual(errors, [])
   console.log('Electron smoke passed')
