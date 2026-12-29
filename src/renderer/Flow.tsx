@@ -1,3 +1,4 @@
+import { UnknownUsage } from './Budget'
 import { Decisions, useDecisions, type DecisionContext } from './Decisions'
 import { useRef, useState } from 'react'
 import { CircleHelp, CircleCheck, CircleStop, Clock3, GitFork, LoaderCircle, TriangleAlert, MessageCircleQuestion, Bot, ListOrdered, Files } from 'lucide-react'
@@ -26,7 +27,8 @@ export function Flow({runs,run,pick,models,hasOriginal,...context}:DecisionConte
   const [tab,setTab]=useState(0)
   const focusSelection=useRef(false)
   const decisions=useDecisions(context.sessionId)
-  const pending=decisions.records.filter(item=>item.status==='waiting').length
+  const unknown=runs.filter(item=>item.status==='queued' && item.steps.some(step=>step.logs.at(-1)==='사용량 미상 · 사용자 확인 필요'))
+  const pending=unknown.length+decisions.records.filter(item=>item.status==='waiting').length
   const queue=runs.filter(active)
   const selected=runs.find(item=>item.id===run?.id)
   const visible=tab===3?queue:runs
@@ -43,8 +45,9 @@ export function Flow({runs,run,pick,models,hasOriginal,...context}:DecisionConte
     <header><Icon/><h2>{tabs[tab]}</h2>{tab===0 && selected && <Badge status={selected.status}/>}</header>
     <div className="tabs" role="group" aria-label="작업 보기">{icons.map((Item,i)=><button key={i} aria-pressed={tab===i} aria-label={tabs[i]} title={tabs[i]} onClick={()=>setTab(i)}><Item/>{tabs[i]}{i===1 && pending>0 && <span className="pending" aria-hidden>{pending}</span>}</button>)}</div>
     <section className="scroll" aria-label={tabs[tab]}>
+      {tab===1 && unknown.map(item=><UnknownUsage key={item.id} project={context.project} run={item}/>)}
       {tab===1 && <Decisions {...context} {...decisions} models={models}/>}
-      {tab===1 && (decisions.records.length || decisions.error || !decisions.loaded) ? null : tab===0 && runs.length ? <>
+      {tab===1 && (unknown.length || decisions.records.length || decisions.error || !decisions.loaded) ? null : tab===0 && runs.length ? <>
         <select ref={element=>{
           if(element && focusSelection.current){
             focusSelection.current=false

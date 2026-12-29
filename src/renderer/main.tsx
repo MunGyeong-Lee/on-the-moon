@@ -1,3 +1,4 @@
+import { Budget } from './Budget'
 import { supportedEfforts } from '../main/modules/model/domain/settings'
 import { Agents, initialAgent } from './Agents'
 import { StatusBar } from './StatusBar'
@@ -188,6 +189,7 @@ function App(){
         <div className="sectionTitle">대화 세션<button aria-label="새 대화" onClick={()=>add(project)}><SquarePen/></button></div>
         {sessions.filter(s=>s.project===project).map(s=><button key={s.id} className={current===s.id?'active':''} onClick={()=>open(s.id)}><MessageSquare/>{title(s)}</button>)}
       </div>
+      <Budget project={project} run={run}/>
       <button onClick={()=>showEditor(true)}><Bot/>에이전트 설정</button>
       <button onClick={()=>showSettings(true)}><Settings2/>모델 설정<span className="push">{models.length}</span></button>
     </nav>
