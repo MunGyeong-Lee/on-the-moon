@@ -4,6 +4,7 @@ import { createExecutionRepository } from '../../execution/repository/executionR
 import { createRuns } from '../../execution/service/executionService'
 import type { ProjectPolicy } from '../dto/decision'
 import { createDecisionService } from './decisionService'
+import { createDecisionStore } from './decisionService'
 
 const models = [
   { id: 'a', provider: 'openai' },
@@ -104,4 +105,75 @@ it('selects the cheapest capable allowed model without pricing unknowns at zero'
   expect(choose(3, NaN)).toBe('b')
   expect(choose(3, -1)).toBe('b')
   expect(choose(3, 0)).toBe('c')
+})
+
+
+function decisionFixture() {
+  const database = new DatabaseSync(':memory:')
+  onTestFinished(() => database.close())
+  database.exec(`CREATE TABLE projects(name TEXT PRIMARY KEY);
+    INSERT INTO projects VALUES ('A'), ('B');
+    CREATE TABLE sessions(id TEXT PRIMARY KEY, project TEXT);
+    INSERT INTO sessions VALUES ('s','A'), ('other','A'), ('third','B')`)
+  const changed = vi.fn()
+  const reopen = () => createDecisionStore(database, () => models, changed)
+  return { store: reopen(), reopen, changed }
+}
+
+it('keeps questions and execution approvals distinct across retries and session boundaries', () => {
+  const { store, changed, reopen } = decisionFixture()
+  const receive = () => store.receive('s', 'q', '변경', { ...change, action: 'command' }, 'a')
+  expect(receive().map(row => row.id)).toEqual(['q', 'q:execution'])
+  expect(store.explain('s', 'q').kind).toBe('model')
+  expect(() => store.respond('s', 'missing', 'approve')).toThrow()
+  expect(() => store.respond('other', 'q', 'approve')).toThrow()
+  expect(store.list('other')).toEqual([])
+  expect(receive().map(row => row.status)).toEqual(['waiting', 'waiting'])
+  expect(changed).toHaveBeenCalledExactlyOnceWith('s')
+  store.respond('s', 'q:execution', 'approve')
+  expect(() => store.respond('s', 'q:execution', 'reject')).toThrow()
+  expect(reopen().list('s').map(row => row.status)).toEqual(['waiting', 'approved'])
+  expect(store.respond('s', 'q', 'reject').status).toBe('rejected')
+  expect(receive()[0].status).toBe('rejected')
+  expect(changed).toHaveBeenCalledTimes(3)
+})
+
+it('persists only supported project presets and reports automatic model rationale immediately', () => {
+  const { store, changed, reopen } = decisionFixture()
+  const defaults = store.settings('A')
+  const presets = { ...defaults.presets, anthropic: 'acceptEdits' } as const
+  expect(() => store.saveSettings('A', { ...defaults, presets: { ...presets, gemini: 'approveForMe' } })).toThrow()
+  expect(() => store.saveSettings('A', { ...defaults, allowedModelIds: ['gone'] })).toThrow()
+  store.saveSettings('A', { ...defaults, selfDrive: true, presets })
+  expect(store.receive('s', 'empty', '모델', change, 'a')[0].kind).toBe('configure')
+  expect(() => store.respond('s', 'empty', 'approve')).toThrow()
+  const policy = store.saveSettings('A', { selfDrive: true, presets, allowedModelIds: ['a', 'b', 'c'] })
+  expect(reopen().settings('A')).toEqual(policy)
+  expect(store.settings('B')).toEqual(defaults)
+  const proposal = {
+    kind: 'model', requiredDifficulty: 4, recommendations: [
+      { modelId: 'a', capability: 5, cost: 10 },
+      { modelId: 'c', capability: 3, cost: 1 },
+      { modelId: 'b', capability: 4, cost: 2 }
+    ]
+  } as const
+  expect(store.receive('s', 'insufficient', '모델', { ...proposal, requiredDifficulty: 6 }, 'a'))
+    .toMatchObject([{ kind: 'configure', status: 'waiting' }])
+  changed.mockClear()
+  const rows = store.receive('s', 'auto', '모델', { ...proposal, action: 'edit' }, 'a')
+  expect(changed).toHaveBeenCalledExactlyOnceWith('s')
+  expect(rows.map(row => row.status)).toEqual(['automatic', 'automatic'])
+  expect(rows[0]).toMatchObject({ modelId: 'b', reason: expect.stringMatching(/요구 난이도 4.*모델 능력 4.*최저 비용 2/) })
+  expect(() => store.respond('s', 'auto', 'approve')).toThrow()
+  expect(store.evaluate('A', { kind: 'execution', action: 'edit' }, 'a', models).permission).toBe('waiting')
+  expect(store.receive('s', 'd', '선택', { kind: 'decision', reason: '근거' }, 'b')[0])
+    .toMatchObject({ status: 'automatic', reason: '근거' })
+  expect(store.receive('third', 'off', '선택', { kind: 'decision' }, 'b')[0].status).toBe('waiting')
+})
+
+it('rolls back both rows on a conflicting approval ID', () => {
+  const { store } = decisionFixture()
+  store.receive('other', 'pair:execution', '기존', { kind: 'decision' }, 'a')
+  expect(() => store.receive('s', 'pair', '질문', { ...change, action: 'tool' }, 'a')).toThrow()
+  expect(store.list('s')).toEqual([])
 })

@@ -1,3 +1,5 @@
+import type { Provider } from '../../model/dto/model'
+
 export type PermissionPreset = 'ask' | 'acceptEdits' | 'approveForMe' | 'fullAccess'
 export type ProjectPolicy = {
   selfDrive?: boolean
@@ -15,4 +17,12 @@ export type DecisionResult = {
   decision: 'ready' | 'waiting' | 'configure'
   permission: 'allowed' | 'waiting' | 'unsupported'
   modelId?: string
+}
+
+export type DecisionSettings = { selfDrive: boolean; allowedModelIds: string[]; presets: Record<Provider, PermissionPreset> }
+export type DecisionAnswer = 'approve' | 'reject'
+export type DecisionRecord = {
+  id: string; sessionId: string; kind: 'decision' | 'model' | 'execution' | 'configure'
+  status: 'waiting' | 'approved' | 'rejected' | 'automatic'
+  title: string; reason: string; modelId?: string; createdAt: number
 }
