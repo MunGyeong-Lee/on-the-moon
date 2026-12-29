@@ -140,20 +140,46 @@ function BudgetDialog({project,run,alert,close}: Props & {alert?:BudgetAlert; cl
 }
 
 export function UnknownUsage({project,run}: Props & {run:Run}) {
+  const [missing, setMissing] = useState<BudgetSummary[]>([])
+  const [notice, setNotice] = useState('')
+  const [revision, refresh] = useState(0)
+  const [saving, setSaving] = useState(false)
   const [opened,setOpened] = useState(false)
   const [labels,setLabels] = useState<string[]>([])
   useEffect(() => {
     let current = true
     budget.summary(project,run.messageId ?? run.id).then(rows => {
+      if (current) setMissing(rows.filter(row => row.limit.enabled && row.unknownCalls?.length))
       if (current) setLabels(rows.filter(row => row.reason === 'unknown').map(({limit}) =>
         [limit.project ?? '앱 전체', periods[limit.period], units[limit.unit]].join(' · ')))
     }).catch(() => { if (current) setLabels(['예산 조회 실패']) })
     return () => { current = false }
-  },[project,run.id,run.messageId,opened])
+  },[project,run.id,run.messageId,opened,revision])
   return <section aria-label="사용량 확인 요청">
     <h3>사용량 미상 · 사용자 확인 필요</h3>
     <p>실행 {run.id}</p>
     {labels.map(label => <p key={label}>{label}</p>)}
+    {Object.entries(units).map(([key, label]) => {
+      const unit = key as BudgetLimit['unit']
+      const calls = new Set(missing.filter(row => row.limit.unit === unit).flatMap(row => row.unknownCalls ?? []))
+      return [...calls].map(id => <form key={unit + id} aria-label={label + ' 보정'} onSubmit={async event => {
+        event.preventDefault()
+        const raw = new FormData(event.currentTarget).get('value')
+        if (saving || typeof raw !== 'string' || !raw.trim()) return
+        setSaving(true)
+        try {
+          await budget.correct(id, unit, Number(raw))
+          setNotice('보정값을 저장했습니다. 예산 확인에서 직접 재개하세요.')
+          refresh(n => n + 1)
+        } catch { setNotice('보정값과 호출 기록을 확인하세요.') }
+        finally { setSaving(false) }
+      }}>
+        <small style={{overflowWrap:'anywhere'}}>호출 {id}</small>
+        <label>{label} 보정값<input required type="number" min="0" step={unit === 'tokens' ? 1 : 'any'} name="value"/></label>
+        <button disabled={saving}>보정값 저장</button>
+      </form>)
+    })}
+    {notice && <p role="status">{notice}</p>}
     <button onClick={() => setOpened(true)}>예산 확인</button>
     {opened && <BudgetDialog project={project} run={run} close={() => setOpened(false)}/>}
   </section>

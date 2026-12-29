@@ -1044,7 +1044,7 @@ echo mock-response
     window.budgetAlerts = []
     window.stopBudgetAlerts = window.moon.budget.onAlert(alert => window.budgetAlerts.push(alert))
   })
-  const callsBefore = await readFile(join(dir, 'codex.calls'), 'utf8')
+  let callsBefore = await readFile(join(dir, 'codex.calls'), 'utf8')
   for (const unit of ['tokens', 'subscription']) {
     const limit = { ...daily, unit, amount: 10 }
     await budgetPage.evaluate(value => window.moon.budget.save(value), limit)
@@ -1062,9 +1062,24 @@ echo mock-response
       await request.getByRole('button',{name:'예산 확인'}).click()
       await budgetPage.keyboard.press('Escape')
       await assert.rejects(budgetPage.evaluate(id=>window.moon.budget.resume(id),paused))
+      await request.getByLabel('CLI 구독 사용량 보정값').fill('2')
+      await request.getByRole('button',{name:'보정값 저장'}).click()
+      await request.getByText(/보정값을 저장했습니다/).waitFor({timeout:5000})
+      await assert.rejects(budgetPage.evaluate(()=>window.moon.budget.correct('budget-call','subscription',3)))
+      assert.equal((await budgetPage.evaluate(()=>window.moon.listRuns())).find(r=>r.id===paused).status,'queued')
       assert.equal(await readFile(join(dir,'codex.calls'),'utf8'),callsBefore)
-    }
-    await budgetPage.evaluate(id => window.moon.cancelRun(id), paused)
+      const otherLimit = { ...daily, unit:'tokens', amount:10 }
+      await budgetPage.evaluate(value => window.moon.budget.save(value), otherLimit)
+      await assert.rejects(budgetPage.evaluate(id=>window.moon.budget.resume(id),paused))
+      assert.equal(await readFile(join(dir,'codex.calls'),'utf8'),callsBefore)
+      await budgetPage.evaluate(value => window.moon.budget.save(value), {...otherLimit,enabled:false})
+      await budgetPage.evaluate(id=>window.moon.budget.resume(id),paused)
+      await budgetPage.waitForFunction(async id=>(await window.moon.listRuns()).find(r=>r.id===id)?.status==='completed',paused)
+      await assert.rejects(budgetPage.evaluate(id=>window.moon.budget.resume(id),paused))
+      const after = await readFile(join(dir,'codex.calls'),'utf8')
+      assert.equal(after.slice(callsBefore.length).trim().split('\n').length,1)
+      callsBefore = after
+    } else await budgetPage.evaluate(id => window.moon.cancelRun(id), paused)
     await budgetPage.evaluate(value => window.moon.budget.save(value), { ...limit, enabled: false })
   }
   const hold = { ...daily, unit:'tokens', amount:10 }
