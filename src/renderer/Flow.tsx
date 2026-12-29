@@ -36,6 +36,11 @@ export function Flow({runs,run,pick,models,hasOriginal,...context}:DecisionConte
   const pending=questions.length+unknown.length+decisions.records.filter(item=>item.status==='waiting').length
   const queue=runs.filter(active)
   const selected=runs.find(item=>item.id===run?.id)
+  const rootId=selected?.messageId ?? selected?.id
+  const siblings=runs.filter(row=>row.sessionId===selected?.sessionId && row.messageId===rootId && row.id!==rootId)
+  const approvals=new Set(decisions.records.filter(row=>row.status==='waiting' && row.kind==='execution').map(row=>row.id))
+  const pendingPlan=decisions.records.some(row=>row.status==='waiting' && row.title==='하위 작업 계획 확인' &&
+    row.reason.split('\n')[0]==='원본 요청 '+rootId)
   const visible=tab===3?queue:runs
   const effortNames={default:'기본',minimal:'최소',low:'낮음',medium:'중간',high:'높음',xhigh:'매우 높음',max:'최대',ultra:'울트라'}
   const Icon=icons[tab]
@@ -67,7 +72,8 @@ export function Flow({runs,run,pick,models,hasOriginal,...context}:DecisionConte
           {runs.map((item,index)=><option key={item.id} value={item.id}>{index+1}. [{states[displayStatus(item.status)][0]}] {hasOriginal(item)?item.prompt.slice(0,60):'실행 '+item.id}</option>)}
         </select>
         {selected && tab===4 && <Changes key={JSON.stringify([context.project,selected.id,selected.status])} project={context.project} runId={selected.id}/>}
-        {selected && tab===0 && <RunDetails key={selected.id} run={selected} Badge={Badge}/>}
+        {tab===0 && pendingPlan && <p role="status">계획 확인 대기 · 하위 작업 배정 전</p>}
+        {selected && tab===0 && <RunDetails siblings={siblings} approvals={approvals} pick={pick} key={selected.id} run={selected} Badge={Badge}/>}
       </> : (tab===2 || tab===3) && visible.length ? visible.map(item=>{
         const model=models.find(candidate=>candidate.id===item.modelId)
         return <button className="queue" key={item.id} onClick={()=>{focusSelection.current=true;pick(item.id);setTab(0)}}>
