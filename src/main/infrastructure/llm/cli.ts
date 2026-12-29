@@ -24,7 +24,7 @@ export async function cli({ provider, model }: Model, prompt: string, signal: Ab
         if (!error) return resolve(stdout)
         reject(new CLIConnectionError(error.code === 'ENOENT'
           ? command + ' CLI 실행 파일을 찾을 수 없습니다.'
-          : command + ' CLI 실행에 실패했습니다. 로그인 상태와 모델 이름을 확인하세요.'))
+          : launch.failureHint ?? command + ' CLI 실행에 실패했습니다. 로그인 상태와 모델 이름을 확인하세요.'))
       })
     child.stdin?.on('error', reject)
     child.stdin?.end(prompt)
@@ -53,6 +53,8 @@ async function prepare(command: string, versionOnly: boolean) {
   } catch (error) {
     throw new CLIConnectionError((error as NodeJS.ErrnoException).code === 'ENOENT'
       ? command + ' CLI 실행 파일을 찾을 수 없습니다.'
-      : command + ' CLI 읽기 전용 환경을 준비할 수 없습니다.')
+      : command === 'gemini' && !versionOnly
+        ? 'Gemini CLI 실행을 차단했습니다. 기존 로그인 인증 파일이 없거나 안전하게 접근할 수 없습니다.'
+        : command + ' CLI 읽기 전용 환경을 준비할 수 없습니다.')
   }
 }

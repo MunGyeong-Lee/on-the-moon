@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { createWorktree } from '../src/main/infrastructure/git/worktrees.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { _electron as electron } from 'playwright-core'
-import { appendFile, mkdtemp, readFile, realpath, writeFile, rm } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, readFile, realpath, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -20,7 +20,7 @@ async function open(userData = dir) {
   app = await electron.launch({
     executablePath: process.env.MOON_EXECUTABLE || undefined,
     args: [...(process.env.MOON_EXECUTABLE ? [] : ['.']), '--user-data-dir=' + userData],
-    env: { ...process.env, OPENAI_API_KEY: 'sentinel', GEMINI_API_KEY: 'sentinel', ANTHROPIC_API_KEY: 'sentinel', PATH: dir + ':/usr/bin:/bin', ELECTRON_RENDERER_URL: '' }
+    env: { ...process.env, HOME: dir, OPENAI_API_KEY: 'sentinel', GEMINI_API_KEY: 'sentinel', ANTHROPIC_API_KEY: 'sentinel', PATH: dir + ':/usr/bin:/bin', ELECTRON_RENDERER_URL: '' }
   })
   const page = await app.firstWindow()
   await app.evaluate(() => {
@@ -32,6 +32,9 @@ async function open(userData = dir) {
   return page
 }
 try {
+  await mkdir(join(dir,'.gemini'))
+  await writeFile(join(dir,'.gemini','oauth_creds.json'),'temporary-fixture')
+  await writeFile(join(dir,'.gemini','settings.json'),'unrelated')
   // Keep the first call running until the UI has shown two distinct timer readings.
   const calls = command => readFile(join(dir, command + '.calls'), 'utf8')
   const token = randomUUID()
@@ -80,6 +83,10 @@ try {
   for (const command of commands) await writeFile(join(dir, command), `#!/bin/bash
 test -z "$OPENAI_API_KEY$ANTHROPIC_API_KEY$GEMINI_API_KEY" || exit 11
 if [ "$*" = "--version" ]; then test "$HOME" = /private/var/empty || exit 12; fi
+if [ "${command}" = gemini ] && [ "$*" != "--version" ]; then
+  test "$(/bin/cat "$HOME/.gemini/oauth_creds.json")" = temporary-fixture || exit 20
+  if /bin/cat "$HOME/.gemini/settings.json" >/dev/null; then exit 21; fi
+fi
 if echo forbidden > "$0.forbidden"; then exit 13; fi
 case "$*" in
   *workspace-write*)

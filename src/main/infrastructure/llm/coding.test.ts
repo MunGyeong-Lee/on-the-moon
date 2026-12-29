@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createWorktree, git } from '../git/worktrees'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { cli } from './cli'
 import { readOnlySandbox, runCoding } from './coding'
 
 describe.runIf(process.platform === 'darwin')('isolated CLI editing', () => {
@@ -16,6 +17,10 @@ describe.runIf(process.platform === 'darwin')('isolated CLI editing', () => {
 
   beforeEach(async () => {
     directory = await realpath(await mkdtemp(join(tmpdir(), 'moon-coding-')))
+    vi.stubEnv('HOME', directory)
+    await mkdir(join(directory, '.gemini'))
+    await writeFile(join(directory, '.gemini/oauth_creds.json'), 'fixture')
+    await writeFile(join(directory, '.gemini/settings.json'), 'private')
     root = join(directory, 'repo')
     bin = join(directory, 'bin')
     await mkdir(bin)
@@ -41,6 +46,38 @@ describe.runIf(process.platform === 'darwin')('isolated CLI editing', () => {
     expect((await promisify(execFile)(file, [...args, '--version'], {cwd,env})).stdout).toBe('version\n')
   })
 
+  const gemini = { ...model, provider: 'gemini' } as const
+  const boundary = `test "$(cat "$HOME/.gemini/oauth_creds.json")" = fixture || exit 10
+if cat "$HOME/.gemini/settings.json"; then exit 11; fi
+if ls "$HOME/.gemini"; then exit 12; fi
+if echo changed > "$HOME/.gemini/oauth_creds.json"; then exit 13; fi`
+
+  it('limits Gemini to one read-only credential and suppresses failure output', async () => {
+    await fake('gemini', boundary + '\ncat')
+    expect(await cli(gemini, 'ok', signal, 'default')).toBe('ok')
+    await fake('gemini', 'cat >/dev/null; echo private >&2; exit 1')
+    await expect(cli(gemini, 'request', signal, 'default')).rejects.toThrow(/^Gemini CLI.*차단됩니다[.]$/)
+    await expect(runCoding(gemini, cwd, 'request', signal)).rejects.toThrow(/추가 설정 접근은 차단/)
+  })
+
+  it('blocks missing and aliased credentials without affecting version checks', async () => {
+    await fake('gemini', 'exit 0')
+    const credential = join(directory, '.gemini/oauth_creds.json')
+    await rm(credential)
+    const blocked = () => expect(cli(gemini, '', signal, 'default')).rejects.toThrow(/실행을 차단/)
+    await blocked()
+    for (const alias of [link, symlink]) {
+      await alias(join(directory, '.gemini/settings.json'), credential)
+      await blocked()
+      await rm(credential)
+    }
+    await rm(join(directory, '.gemini'), { recursive: true })
+    await symlink(root, join(directory, '.gemini'))
+    await writeFile(join(root, 'oauth_creds.json'), 'fixture')
+    await blocked()
+    expect((await readOnlySandbox('gemini', true)).env.HOME).toBe('/private/var/empty')
+  })
+
   it('denies project reads and writes during read-only calls', async () => {
     const file = join(cwd, 'private')
     await writeFile(file, 'protected')
@@ -64,6 +101,7 @@ echo ok`)
       await fake(command, `set -e
 test -z "$OPENAI_API_KEY$ANTHROPIC_API_KEY$GEMINI_API_KEY" || exit 1
 case "$*" in *private*|*bypass*|*yolo*|*acceptEdits*) exit 2;; esac
+${provider === 'gemini' ? boundary : ''}
 cat > edited
 test "$(cat edited)" = private
 if cat "${other}/secret"; then exit 7; fi
