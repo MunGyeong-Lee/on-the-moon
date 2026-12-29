@@ -1,3 +1,4 @@
+import { runVerification } from '../../../infrastructure/security/verificationRunner'
 import { reviewEdit, type ReviewSetup } from './codingReview'
 import { runRetry } from '../../execution/service/retryService'
 import type { Registration } from '../../execution/dto/run'
@@ -24,7 +25,8 @@ export function createCodingService(
   decisions: DecisionStore, shutdown: AbortSignal,
   generate?: (modelId: string, prompt: string, signal: AbortSignal) => Promise<{ text: string; tokens: number | null }>,
   compare?: (project: string, registration: Registration) => Pick<DecisionRequest, 'requiredDifficulty' | 'recommendations'> | undefined,
-  reviewSetup?: (runId:string) => ReviewSetup | undefined
+  reviewSetup?: (runId:string) => ReviewSetup | undefined,
+  verification?: {settings: ReturnType<typeof createProjects>['getVerification']; storageRoot:string}
 ) {
   const pending = new Map<string, Request>()
   const approved = new Map<string, Approval>()
@@ -48,7 +50,7 @@ export function createCodingService(
   const queue = runs.coordinate({
     async relay() { throw new Error('단일 편집 요청입니다.') },
     async decide() { throw new Error('추가 판단은 별도 승인이 필요합니다.') },
-    async execute({ task, cwd, runId, sessionId }, send) {
+    async execute({ task, cwd, base, runId, sessionId }, send) {
       const input = approved.get(task.id)
       approved.delete(task.id)
       if (!input || !cwd || input.runId !== runId || cwd === input.directory) throw new Error('격리 또는 승인 확인 실패')
@@ -88,6 +90,41 @@ export function createCodingService(
           createdAt, mode: 'cli', tokens: null, subscriptionUnits: null })
         budget.check(project, input.rootId, 'cli')
       }
+      let outcome = '검증 명령 미설정'
+      try {
+        const setting = verification?.settings(project)
+        if (setting?.enabled && verification) {
+          if (!base) throw new Error('격리 기준 커밋이 없습니다.')
+          const signal = input.interruption ?? shutdown
+          const {file,args} = setting
+          const command = {file,args,cwd,base,root:input.directory,storageRoot:verification.storageRoot}
+          await runVerification(command, async () => {
+            const confirm = () => {
+              validate(input)
+              if (decisions.settings(project).presets[model.provider] !== input.preset ||
+                  JSON.stringify(verification.settings(project)) !== JSON.stringify(setting))
+                throw new Error('검증 설정이나 권한이 바뀌었습니다.')
+            }
+            confirm()
+            const id = randomUUID()
+            const reason = [project,runId,cwd,JSON.stringify([file,...args]),'격리 폴더에서 읽기 전용으로 실행합니다.'].join(' · ')
+            const action = {kind:'execution',action:'command',reason} as const
+            const binding = {ownerKey:randomUUID(),project,prompt:reason,modelId:model.id,provider:model.provider,mode:model.mode}
+            const [record] = decisions.receive(sessionId,id,'검증 명령 실행',action,model.id,binding)
+            if (record.status === 'automatic') return true
+            if (record.status !== 'waiting' || !await decisions.waitForApproval(sessionId,id,signal)) return false
+            confirm()
+            decisions.claimContinuation(sessionId,id,action,model.id,binding)
+            return true
+          }, signal)
+          outcome = '검증 명령 통과'
+        } else if (setting) outcome = '검증 꺼짐'
+      } catch {
+        const message = '검증 명령 실패 또는 중단 · 격리 변경을 보존합니다.'
+        failures.set(task.id,message)
+        await send({kind:'error',text:message})
+        throw new Error(message)
+      }
       const verdict = await reviewEdit(reviewSetup?.(runId))
       if (verdict === 'stopped') {
         failures.set(task.id, '검수 중단 · 결정사항을 확인하세요.')
@@ -95,7 +132,7 @@ export function createCodingService(
         throw new Error('검수 중단')
       }
       await send({kind:'completed', text:verdict === 'pending'
-        ? '격리 편집 완료 · 검증 명령 미설정 · 메인 검수 보류' : '격리 편집 및 메인 검수 완료'})
+        ? '격리 편집 완료 · ' + outcome + ' · 메인 검수 보류' : '격리 편집 및 메인 검수 완료'})
     }
   }, undefined, {
     projects,
