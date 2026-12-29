@@ -280,3 +280,36 @@ it('restores pending work and only applies or discards the reviewed version', as
     rmSync(dir,{recursive:true,force:true})
   }
 })
+
+it('persists both join edges per submission without linking to a prior run', async () => {
+  const db = new DatabaseSync(':memory:')
+  const hold = gate()
+  try {
+    const repo = createExecutionRepository(db)
+    repo.save({ ...createRun('m','root'), ...context, id:context.messageId, status:'completed' })
+    const list = () => [{ id:'m', provider:'openai' as const, mode:'cli' as const }]
+    const runs = createRuns(repo, {list, run:vi.fn()}, () => {},
+      {get:vi.fn(() => ({id:'s',project:'p'}))}, {resolve:vi.fn()})
+    const started: string[] = []
+    const main = runs.coordinate({ ...ports(), async execute({task}) {
+      started.push(task.id)
+      if (task.id === 'C') await hold.wait
+    }})
+    const graph = {...context, tasks:[task('A'),task('B','A'),task('C','A'),task('D','B','C')]}
+    const first = main.enqueue(graph)
+    const next = main.enqueue(graph)
+    const read = () => repo.list().reverse().filter(run=>run.id!==context.messageId).map(run=>run.steps[0])
+    await vi.waitFor(()=>expect(read().map(step=>step.status)).toEqual(['completed','completed','running']))
+    expect(started).toEqual(['A','B','C'])
+    hold.release()
+    await Promise.all([first,next])
+    const steps = read()
+    expect(new Set(steps.map(step=>step.id)).size).toBe(8)
+    for (const offset of [0,4]) {
+      const [a,b,c,d] = steps.slice(offset)
+      expect([a,b,c,d].map(step=>step.name)).toEqual(['A','B','C','D'])
+      expect([a,b,c,d].map(step=>step.dependsOn)).toEqual([[],[a.id],[a.id],[b.id,c.id]])
+      expect(d.startedAt!).toBeGreaterThanOrEqual(Math.max(b.endedAt!,c.endedAt!))
+    }
+  } finally { hold.release(); db.close() }
+})
