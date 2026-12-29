@@ -31,7 +31,14 @@ export interface InboxReport {
   processed: number
 }
 
+import type { ContextSession, ContextState } from './main/modules/context/dto/context'
+export type { ContextSession, ContextState } from './main/modules/context/dto/context'
+
 export interface Moon {
+ context: {
+   get(session:ContextSession):Promise<ContextState>
+   setAutoCompress(session:ContextSession,enabled:boolean):Promise<ContextState>
+ }
   orchestration: {
     pendingReports(project: string): Promise<InboxReport[]>
     markProcessed(project: string, id: number): Promise<boolean>
