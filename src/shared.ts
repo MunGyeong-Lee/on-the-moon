@@ -4,7 +4,7 @@ import type { Session } from './main/modules/conversation/dto/session'
 export type * from './main/modules/conversation/dto/session'
 import type { Agent } from './main/modules/agent/dto/agent'
 export type * from './main/modules/agent/dto/agent'
-import type { ModelSelection, Run } from './main/modules/execution/dto/run'
+import type { ModelSelection, Run, ResumeCheck } from './main/modules/execution/dto/run'
 export type * from './main/modules/execution/dto/run'
 
 import type { DecisionSettings, DecisionAnswer, DecisionRecord } from './main/modules/decision/dto/decision'
@@ -77,6 +77,7 @@ export interface Moon {
  listAgents(project:string):Promise<Agent[]>
  saveAgent(project:string,agent:Agent):Promise<Agent>
  startRun(modelId:string,prompt:string,sessionId?:string,agent?:Agent|string,manualProvider?:Provider,expectedProject?:string):Promise<string>
+ inspectResume(id:string,sessionId:string,project:string):Promise<ResumeCheck>
  resumeRun(id:string,sessionId:string,project:string):Promise<void>
  cancelRun(id:string):Promise<void>
  onChanged(cb:()=>void):()=>void

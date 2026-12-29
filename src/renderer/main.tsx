@@ -8,7 +8,7 @@ import { createRoot } from 'react-dom/client'
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { ArrowUp, Bot, Folder, MessageSquare, MoonStar, Plus, Settings2, Square, SquarePen, X } from 'lucide-react'
-import type { Model, ModelSelection, Run, Agent } from '../shared'
+import type { Model, ModelSelection, Run, Agent, ResumeCheck, BudgetSummary } from '../shared'
 import { Models, label } from './Models'
 import { active, Badge, Flow } from './Flow'
 import './style.css'
@@ -27,6 +27,40 @@ const api=window.moon
 const errorText=(e:unknown)=>e instanceof Error?e.message:'처리 중 오류가 발생했습니다.'
 
 const isOriginal=(r:Run)=>(r.messageId??r.id)===r.id
+
+function ResumePanel({run,session,project,busy,resume}:{
+  run:Run;session:string;project:string;busy:boolean;resume:()=>void
+}){
+  const [check,setCheck]=useState<ResumeCheck>()
+  const [usage,setUsage]=useState<BudgetSummary[]>([])
+  const [error,setError]=useState(false)
+  async function inspect(){
+    setError(false)
+    setCheck(undefined)
+    try {
+      const result=await api.inspectResume(run.id,session,project)
+      const totals=result.state==='ready'?await api.budget.summary(project,run.id):[]
+      setUsage(totals.filter(row=>row.limit.enabled))
+      setCheck(result)
+    } catch {setError(true)}
+  }
+  return <section aria-label="미완료 작업">
+    <strong>{isOriginal(run)?run.prompt:'하위 실행 · '+run.id}</strong>
+    <button onClick={()=>void inspect()} disabled={busy}>재개 전 확인</button>
+    {error&&<p role="alert">실행 이력 또는 격리 변경을 확인할 수 없어 재개를 보류합니다.</p>}
+    {check&&<>
+      <p>{check.lastStep} · 격리 변경 {check.files.length}건 · 충돌 {check.conflicts}건</p>
+      {check.files.map(file=><div key={file}>{file}</div>)}
+      {check.state==='review'?<p>완료 여부 또는 승인 상태가 불명확해 재개를 보류합니다. 실행 상세와 변경사항을 확인하세요.</p>:<>
+        {check.state==='ready'?<>
+          <p>아직 호출하지 않은 요청입니다. 새 호출에는 비용이 발생할 수 있습니다. 원 요청의 예산을 다시 확인합니다.</p>
+          {usage.map(({limit,used},index)=><div key={index}>{limit.runId?'작업':limit.project?'프로젝트':'앱 전체'} {limit.period==='day'?'일별':limit.period==='month'?'월별':''} {used??'미상'} / {limit.amount} {limit.unit==='subscription'?'구독 단위':limit.unit==='tokens'?'토큰':'USD'}</div>)}
+        </>:<p>저장된 응답으로 마무리합니다. 새 호출은 없습니다.</p>}
+        <button disabled={busy} onClick={resume}>작업 재개</button>
+      </>}
+    </>}
+  </section>
+}
 
 function App(){
   const {sessions,current,owners,sessionModels}=workspace()
@@ -52,7 +86,7 @@ function App(){
   const runs=history.filter(r=>belongs(r)===current)
   const [resuming,setResuming]=useState<string|null>(null)
   async function resume(item:Run){
-    if(resuming || item.resumeState!=='ready')return
+    if(resuming || !item.resumeState)return
     setResuming(item.id)
     setError('')
     try{await api.resumeRun(item.id,current,project)}
@@ -220,12 +254,8 @@ function App(){
           <div className="answer">{r.response||(r.resumeState?'중단된 작업입니다.':active(r)?'응답을 기다리고 있습니다…':'응답이 없습니다.')}</div>
         </article>)}
         {runs.filter(r=>r.resumeState && (!r.project||r.project===project)).map(r=>
-          <section key={r.id} aria-label="미완료 작업">
-            <strong>{isOriginal(r)?r.prompt:`하위 실행 · ${r.id}`}</strong>
-            {r.resumeState==='ready'
-              ? <button disabled={resuming!==null} onClick={()=>resume(r)}>작업 재개</button>
-              : <p>호출 여부와 실행 기록을 검토하세요. 중복 호출 방지를 위해 재개가 제한됩니다.</p>}
-          </section>)}
+          <ResumePanel key={r.id} run={r} session={current} project={project}
+            busy={resuming!==null} resume={()=>void resume(r)}/>)}
         <div ref={bottom}/>
       </div>
       {error&&<div role="alert" className="row danger">{error}<button onClick={()=>setError('')} aria-label="오류 닫기"><X/></button></div>}

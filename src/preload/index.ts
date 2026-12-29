@@ -55,6 +55,7 @@ const moon: Moon = {
   listAgents: project => ipcRenderer.invoke('agents:list', project),
   saveAgent: (project, agent) => ipcRenderer.invoke('agents:save', project, agent),
   startRun: (id, prompt, sessionId, agent, manualProvider, expectedProject) => ipcRenderer.invoke('runs:start', id, prompt, sessionId, agent, manualProvider, expectedProject),
+  inspectResume: (id, sessionId, project) => ipcRenderer.invoke('runs:inspectResume', id, sessionId, project),
   resumeRun: (id, sessionId, project) => ipcRenderer.invoke('runs:resume', id, sessionId, project),
   cancelRun: id => ipcRenderer.invoke('runs:cancel', id),
   onChanged(cb) {
