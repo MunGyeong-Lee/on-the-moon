@@ -287,9 +287,13 @@ export function createRuns(
     reviews.repository.setLimit(value)
   }
 
-  function coordinate(ports: Parameters<typeof createOrchestration>[0], parallelism: number | undefined = undefined, local?: {
+  type Coordinator = Parameters<typeof createOrchestration>[0]
+  type WorkerArgs = Parameters<Coordinator['execute']>
+  function coordinate(ports: Omit<Coordinator, 'execute'> & {
+    execute(assignment: WorkerArgs[0], send: WorkerArgs[1]): Promise<void>
+  }, parallelism: number | undefined = undefined, local?: {
     projects: Pick<ReturnType<typeof createProjects>, 'resolveWorkspace'>
-    approve: (assignment: Assignment, directory: string) => Promise<boolean>
+    approve: (assignment: Assignment, directory: string, reportWaiting: () => void) => Promise<boolean>
   }) {
     function original(context: RequestContext) {
       if (closed) throw new Error('실행 큐가 종료되었습니다.')
@@ -309,7 +313,7 @@ export function createRuns(
           { kind: 'decision', reason: message.text }, root.modelId)
         await ports.decide({ ...message, decisionId })
       },
-      async execute(assignment, send) {
+      async execute(assignment, send, reportApproval) {
         const root = original(assignment)
         const model = currentModel(root.modelId)
         if (budget && (!model.mode || budget.check(assignment.project, root.id, model.mode)))
@@ -327,7 +331,7 @@ export function createRuns(
           const child = { ...assignment, runId: run.id }
           if (local) {
             const directory = local.projects.resolveWorkspace(assignment.project, '.')
-            if (await local.approve(structuredClone(child), directory) !== true)
+            if (await local.approve(structuredClone(child), directory, () => reportApproval(run.id)) !== true)
               throw new Error('실행 승인이 필요합니다.')
             const checkWorkspace = () => {
               if (closed || local.projects.resolveWorkspace(assignment.project, '.') !== directory)

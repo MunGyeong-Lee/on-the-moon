@@ -25,7 +25,8 @@ export function registerInbox(repository: Inbox, notify: (id: number) => void) {
 }
 
 type Ports = {
-  execute(assignment: Assignment & { cwd?: string }, send: (message: WorkerMessage | WorkerReport) => Promise<void>): Promise<void>
+  execute(assignment: Assignment & { cwd?: string }, send: (message: WorkerMessage | WorkerReport) => Promise<void>,
+    reportApproval: (decisionId: string) => void): Promise<void>
   relay(message: MainMessage): Promise<void>
   decide(message: MainMessage & { kind: 'decision' }): Promise<void>
 }
@@ -43,12 +44,14 @@ export function createOrchestration(ports: Ports, limit: number | (() => number)
     const previous = tails.get(project) ?? Promise.resolve()
     const result = previous.then(() => schedule(tasks, typeof limit === 'number' ? limit : limit(), task => {
       const from = task.id
+      function deliver({ kind, text }: WorkerReport) {
+        if (!inbox) throw new Error('수신함이 연결되지 않았습니다.')
+        const id = inbox.repository.save({ ...context, from, kind, text })
+        try { inbox.notify(id) } catch { /* Durable reports remain available after window teardown. */ }
+      }
       return ports.execute({ ...context, task: structuredClone(task) }, async message => {
         if (message.kind === 'decision' || message.kind === 'completed' || message.kind === 'error') {
-          if (inbox) {
-            const id = inbox.repository.save({ ...context, from, kind: message.kind, text: message.text })
-            try { inbox.notify(id) } catch { /* Durable reports remain available after window teardown. */ }
-          } else if (message.kind !== 'decision') throw new Error('수신함이 연결되지 않았습니다.')
+          if (inbox || message.kind !== 'decision') deliver(message)
           if (message.kind !== 'decision') return
         }
         if (message.kind === 'decision') return ports.decide({ kind: 'decision', text: message.text, ...context, from })
@@ -56,6 +59,9 @@ export function createOrchestration(ports: Ports, limit: number | (() => number)
         if (!tasks.some(target => target.id === message.to) || from === message.to)
           throw new Error('잘못된 수신 작업')
         await ports.relay({ ...message, ...context, from })
+      }, decisionId => {
+        // The approval already exists. Routing through decide would create a second decision.
+        deliver({ kind: 'decision', text: '격리 편집 승인 대기 · ' + decisionId })
       })
     }))
     function release() {
