@@ -99,6 +99,7 @@ export function Changes({project,runId}:{project:string;runId:string}) {
     </>}
     {review===null && <p role="status">{result || '변경된 파일이 없습니다.'}</p>}
     {review && <>
+      <p>검증 명령 미설정 · 메인 검수 보류. 반영 전에 변경 내용을 직접 확인하세요.</p>
       {review.conflicts.map(({path,lineOverlap,runId},index)=>
         <p key={index}>충돌 후보 · {lineOverlap?'수정 줄 겹침':'같은 파일'} · {path} · 작업 {runId}</p>)}
       {review.changes.map(({path,diff})=><details key={path} open>
