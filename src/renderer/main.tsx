@@ -6,7 +6,7 @@ import { createRoot } from 'react-dom/client'
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { ArrowUp, Bot, Folder, MessageSquare, MoonStar, Plus, Settings2, Square, SquarePen, X } from 'lucide-react'
-import type { Model, Run, Agent } from '../shared'
+import type { Model, ModelSelection, Run, Agent } from '../shared'
 import { Models, label } from './Models'
 import { active, Badge, Flow } from './Flow'
 import './style.css'
@@ -65,18 +65,58 @@ function App(){
   const defaultModel=models.find(m=>m.id===defaultId)
   // Only a direct choice in this conversation can authorize the next run.
   const manualChoice=useRef<{sessionId:string;model:Model}|null>(null)
-  function rememberChoice(id:string){
-    const chosen=models.find(item=>item.id===id)
-    manualChoice.current=chosen && workspace.getState().current===current
-      ? {sessionId:current,model:chosen} : null
+  const latestModels=useRef<Model[]>([])
+  const selectionVersion=useRef(0)
+  const [savingSelection,setSavingSelection]=useState(false)
+  const [revision,reloadSelections]=useState(0)
+  const [selections,setSelections]=useState<ModelSelection[]>([])
+  useEffect(()=>{
+    let active=true
+    setSelections([])
+    if(ready)api.listSelections(current,project).then(rows=>{
+      if(active)setSelections(rows.filter(row=>row.sessionId===current && row.project===project))
+    }).catch(e=>{if(active)setError(errorText(e))})
+    return ()=>{active=false}
+  },[ready,current,project,revision])
+  function resetChoice(){
+    selectionVersion.current++
+    setSavingSelection(false)
+    manualChoice.current=null
   }
-  function applyAgent(value:Agent){
-    rememberChoice(value.modelId)
-    setRoles(prev=>({...prev,[current]:value}))
-  }
-  function selectModel(id:string,manual=false){
-    rememberChoice(manual?id:'')
+  function setSessionModel(id:string){
     workspace.setState(state=>({sessionModels:{...state.sessionModels,[current]:id}}))
+  }
+  function autoSelect(id:string){
+    if(workspace.getState().current!==current)return
+    resetChoice()
+    setSessionModel(id)
+  }
+  async function choose(id:string,role?:Agent){
+    if(workspace.getState().current!==current)return
+    const request=++selectionVersion.current
+    const chosen=models.find(item=>item.id===id)
+    setSavingSelection(true)
+    try{
+      if(id){
+        if(!chosen)throw new Error('사용 가능한 모델을 다시 선택하세요.')
+        const row=await api.recordSelection(current,project,id)
+        reloadSelections(v=>v+1)
+        if(request!==selectionVersion.current || workspace.getState().current!==current)return
+        if(row.sessionId!==current || row.project!==project || row.modelId!==id ||
+          row.provider!==chosen.provider || row.modelName!==chosen.model ||
+          !latestModels.current.some(m=>m.id===id && m.provider===chosen.provider &&
+            m.model===chosen.model && m.mode===chosen.mode)){
+          throw new Error('모델 연결이 변경되었습니다. 다시 선택하세요.')
+        }
+      }
+      if(role)setRoles(prev=>({...prev,[current]:role}))
+      else setSessionModel(id)
+      manualChoice.current=chosen ? {sessionId:current,model:chosen} : null
+    }catch(e){
+      if(request===selectionVersion.current && workspace.getState().current===current)setError(errorText(e))
+    }finally{
+      if(request===selectionVersion.current)setSavingSelection(false)
+    }
   }
   const draft=drafts[current]??''
   const title=(s:Session)=>conversations.find(r=>belongs(r)===s.id)?.prompt.slice(0,54) || '새 대화'
@@ -93,6 +133,7 @@ function App(){
           !list.some(item=>item.id===choice.model.id && item.provider===choice.model.provider &&
             item.model===choice.model.model && item.mode===choice.model.mode)))manualChoice.current=null
         setDefaults(appDefaults)
+        latestModels.current=list
         setModels(list)
         setHistory(records.sort((a,b)=>a.createdAt-b.createdAt))
         setReady(true)
@@ -104,21 +145,21 @@ function App(){
   },[])
   useEffect(()=>{bottom.current?.scrollIntoView()},[current,chatRuns.length,chatRuns.at(-1)?.response])
   function open(id:string){
-    if(id!==current)manualChoice.current=null
+    if(id!==current)resetChoice()
     pick('')
     workspace.setState({current:id})
   }
   async function add(project:string){
     try {
       const session=await api.createSession(project)
-      manualChoice.current=null
+      resetChoice()
       workspace.setState(state=>({sessions:[session,...state.sessions.filter(s=>s.id!==session.id)],current:session.id}))
       pick('')
       setAdding(false)
     } catch(e){setError(errorText(e))}
   }
   async function send(){
-    if(!model || unsupported || busy || !draft.trim())return
+    if(!model || unsupported || savingSelection || busy || !draft.trim())return
     setBusy(true)
     try{
       const choice=manualChoice.current
@@ -167,24 +208,37 @@ function App(){
         <div ref={bottom}/>
       </div>
       {error&&<div role="alert" className="row danger">{error}<button onClick={()=>setError('')} aria-label="오류 닫기"><X/></button></div>}
+      <details key={current} aria-label="모델 이력" style={{margin:'0 20px',maxHeight:'24vh',overflow:'auto',flexShrink:0}}>
+        <summary>모델 이력 · 변경은 다음 요청부터 적용됩니다</summary>
+        <section aria-label="모델 선택 이력">
+          <strong>모델 선택 이력</strong>
+          {selections.filter(row=>row.sessionId===current && row.project===project).map((row,i)=>
+            <div key={i}>{new Date(row.createdAt).toLocaleString()} · {row.provider} · {row.modelName}</div>)}
+        </section>
+        <section aria-label="모델 호출 이력">
+          <strong>모델 호출 이력</strong>
+          {runs.filter(r=>r.provider && (!r.project||r.project===project)).map(r=>
+            <div key={r.id}>{new Date(r.createdAt).toLocaleString()} · {r.provider??'공급자 미기록'} · {r.modelName??'모델 미기록'} <Badge status={r.status}/></div>)}
+        </section>
+      </details>
       <form className="composer" onSubmit={e=>{e.preventDefault();void send()}}>
         {ready&&modelId&&!model&&<div role="alert">연결이 삭제되었습니다. {agent.modelId?'현재 역할에서 역할 모델을':'실행 모델을'} 다시 선택하세요.</div>}
         {unsupported&&<div role="alert">이 모델은 현재 추론 강도를 지원하지 않습니다. 현재 역할에서 강도를 다시 선택하세요.</div>}
         <textarea rows={3} aria-label="요청" disabled={busy} placeholder="메시지를 입력하세요" value={draft} onChange={e=>setDrafts({...drafts,[current]:e.target.value})} onKeyDown={e=>{
           if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing&&e.keyCode!==229){e.preventDefault();void send()}
         }}/>
-        <div className="row"><button type="button" aria-label="현재 역할" onClick={()=>showEditor(true)}><Bot/>{agent.role}</button>{models.length?<select aria-label="실행 모델" disabled={!!agent.modelId} value={agent.modelId||selected} onChange={e=>selectModel(e.target.value,true)}>
+        <div className="row"><button type="button" aria-label="현재 역할" onClick={()=>showEditor(true)}><Bot/>{agent.role}</button>{models.length?<select aria-label="실행 모델" disabled={savingSelection||!!agent.modelId} value={agent.modelId||selected} onChange={e=>void choose(e.target.value)}>
           <option value="">{defaultModel?'앱 기본값 · '+label(defaultModel):defaultId?'삭제된 앱 기본 모델':'모델 선택'}</option>
           {(agent.modelId||selected)&&!model&&<option disabled value={modelId}>삭제된 모델</option>}
           {models.map(m=><option key={m.id} value={m.id}>{label(m)}</option>)}
         </select>:<button type="button" onClick={()=>showSettings(true)}><Settings2/>모델 설정</button>}
-        <button aria-label="보내기" className="primary push" disabled={!model||unsupported||!draft.trim()||busy}><ArrowUp/></button></div>
+        <button aria-label="보내기" className="primary push" disabled={savingSelection||!model||unsupported||!draft.trim()||busy}><ArrowUp/></button></div>
       </form>
     </main>
     <Flow key={current+flowVersion} runs={projectRuns} hasOriginal={hasOriginal} run={run} pick={pick} models={models}/>
     <StatusBar runs={runs}/>
-    {editor&&<Agents defaults={defaults} sessionModel={selected} models={models} project={project} current={agent} apply={applyAgent} close={()=>showEditor(false)}/>}
-    {settings&&<Models models={models} current={model?.id??''} close={()=>showSettings(false)} select={selectModel}/>}
+    {editor&&<Agents defaults={defaults} sessionModel={selected} models={models} project={project} current={agent} apply={value=>void choose(value.modelId,value)} close={()=>showEditor(false)}/>}
+    {settings&&<Models models={models} current={model?.id??''} close={()=>showSettings(false)} select={autoSelect}/>}
   </>
 }
 createRoot(document.getElementById('root')!).render(<App/>)

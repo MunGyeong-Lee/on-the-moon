@@ -124,6 +124,7 @@ echo mock-response
   await dialog.getByLabel('추론 강도').selectOption('high')
   await dialog.getByText('역할 저장 및 적용').click()
   await dialog.waitFor({ state: 'hidden' })
+  await page.waitForFunction(async id => (await window.moon.listSelections('home', '내 프로젝트')).at(-1)?.modelId === id, next.id)
   const savedRole = { role: '검수', modelId: next.id, effort: 'high' }
   const readRoles = () => page.evaluate(() => window.moon.listAgents('내 프로젝트'))
   assert.deepEqual(await readRoles(), [savedRole])
@@ -253,6 +254,7 @@ echo mock-response
   // The empty session keeps its explicit choice while home uses the app default.
   const picker = again.getByLabel('실행 모델',{exact:true})
   await picker.selectOption(queuedModel.id)
+  await again.waitForFunction(id => document.querySelector('[aria-label="실행 모델"]').value === id && !document.querySelector('[aria-label="실행 모델"]').disabled, queuedModel.id)
   await again.locator('.sidebar').getByText('테스트 요청',{exact:true}).click()
   async function sendAndCheck(prompt, expectedModel) {
     await again.getByLabel('요청',{exact:true}).fill(prompt)
@@ -410,11 +412,91 @@ echo mock-response
 
   await automatic('home', '전환 전 자동 선택')
   assert.equal(await lastInput(), '전환 전 자동 선택')
-  await picker.selectOption(alternate.id)
+  const homeSelections = () => again.evaluate(() => window.moon.listSelections('home', '내 프로젝트'))
+  const priorSelections = await homeSelections()
+  const priorChoice = await picker.inputValue()
+  const blockedSelection = new DatabaseSync(join(dir, 'moon.sqlite'))
+  try {
+    blockedSelection.exec("CREATE TRIGGER block_selection BEFORE INSERT ON model_selections BEGIN SELECT RAISE(ABORT, 'selection blocked'); END")
+    await picker.selectOption(alternate.id)
+    await again.locator('main [role=alert]').filter({has:again.getByLabel('오류 닫기')}).waitFor()
+    assert.equal(await picker.inputValue(), priorChoice)
+    assert.deepEqual(await homeSelections(), priorSelections)
+    await again.getByLabel('오류 닫기').click()
+  } finally {
+    blockedSelection.exec('DROP TRIGGER IF EXISTS block_selection')
+    blockedSelection.close()
+  }
+  const cliCalls = async () => (await readFile(join(dir, 'codex.calls'), 'utf8')).trimEnd().split('\n').length
+  const priorCalls = await cliCalls()
+  const apiCalls = () => app.evaluate(() => globalThis.smokeBodies.length)
+  const priorApiCalls = await apiCalls()
+  const heldPrompts = ['전환 중 실행 A', '전환 중 대기 A']
+  const heldIds = []
+  const selectionTestRuns = () => again.evaluate(() => window.moon.listRuns())
+  const priorRunCount = (await selectionTestRuns()).length
+  const historyToggle = again.locator('details[aria-label="모델 이력"] > summary')
+  await writeFile(join(dir, 'codex.hold'), '')
+  try {
+    for (const prompt of heldPrompts) {
+      heldIds.push(await again.evaluate(([id,text]) => window.moon.startRun(id,text,'home'), [model.id,prompt]))
+    }
+    await again.locator('footer').getByText('대기 1건').waitFor()
+    const deadline = Date.now() + 4000
+    while (await cliCalls() === priorCalls && Date.now() < deadline) await delay(25)
+    assert.equal(await cliCalls(), priorCalls + 1)
+    const checkHeld = async () => {
+      const records = await selectionTestRuns()
+      assert.equal(records.length, priorRunCount + 2)
+      for (const [i,id] of heldIds.entries()) {
+        const record = records.find(r => r.id === id)
+        assert.equal(record.status, i === 0 ? 'running' : 'queued')
+        assert.equal(record.modelId, model.id)
+        assert.equal(record.provider, i === 0 ? 'openai' : undefined)
+      }
+    }
+    await checkHeld()
+    await picker.selectOption(alternate.id)
+    await historyToggle.click()
+    const selectionRows = again.getByLabel('모델 선택 이력',{exact:true}).locator('div')
+    await selectionRows.nth(priorSelections.length).filter({hasText:'anthropic · claude-mock'}).waitFor()
+    const actualCalls = again.getByLabel('모델 호출 이력',{exact:true}).locator('div')
+    await actualCalls.last().filter({hasText:'openai · mock-test'}).waitFor()
+    await historyToggle.click()
+    const selections = await homeSelections()
+    assert.deepEqual(selections.slice(0,-1), priorSelections)
+    const selected = selections.at(-1)
+    assert.ok(Number.isFinite(selected.createdAt))
+    assert.deepEqual(selected, {sessionId:'home',project:'내 프로젝트',modelId:alternate.id,
+      modelName:alternate.model,provider:'anthropic',createdAt:selected.createdAt})
+    await checkHeld()
+    assert.equal(await apiCalls(), priorApiCalls)
+  } finally {
+    await rm(join(dir, 'codex.hold'), {force:true})
+  }
+  for (const id of heldIds) {
+    const completed = await waitForRun(r => r.id === id)
+    assert.equal(completed.modelId, model.id)
+    assert.equal(completed.modelName, model.model)
+    assert.equal(completed.provider, 'openai')
+    assert.equal(completed.response, run.response)
+    assert.equal(completed.steps.find(s => s.name === '모델 호출').tokens, null)
+  }
+  const afterChoice = await homeSelections()
+  assert.equal(afterChoice.length, priorSelections.length + 1)
   assert.equal(await sendAndCheck('직접 전환', alternate.id), 'home')
+  const afterSwitch = await selectionTestRuns()
+  assert.equal(afterSwitch.length, priorRunCount + 3)
+  const switched = afterSwitch.find(r => r.prompt === '직접 전환')
+  assert.equal(switched.provider, 'anthropic')
+  assert.equal(switched.response, 'Claude mock')
+  assert.equal(await cliCalls(), priorCalls + 2)
+  assert.equal(await apiCalls(), priorApiCalls + 1)
+  assert.deepEqual(await homeSelections(), afterChoice)
   const direct = history(await lastInput(), '직접 전환')
   assert.ok(direct.some(turn => turn.user === '테스트 요청' && turn.assistant === run.response))
-  assert.deepEqual(direct.at(-1), {user:'전환 전 자동 선택', assistant:'Claude mock'})
+  assert.deepEqual(direct.slice(-3), [{user:'전환 전 자동 선택', assistant:'Claude mock'},
+    ...heldPrompts.map(user => ({user,assistant:run.response}))])
   assert.ok(!direct.some(turn => /세션 선택 확인|기본 A|자동 B|미지원 강도/.test(turn.user)))
   // A connection edit must never relabel past B responses as A.
   await again.evaluate(m => window.moon.saveModel({
@@ -435,6 +517,7 @@ echo mock-response
   await app.close()
   again = await open()
   assert.deepEqual(readGrants(), grants)
+  assert.deepEqual(await homeSelections(), afterChoice)
   assert.deepEqual(await listSelections(), selections)
   await installMock()
   const snapshots = await again.evaluate(() => window.moon.listRuns())
