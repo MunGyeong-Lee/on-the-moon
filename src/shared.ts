@@ -36,6 +36,7 @@ export interface Moon {
     pendingReports(project: string): Promise<InboxReport[]>
     markProcessed(project: string, id: number): Promise<boolean>
     onReport(callback: (id: number) => void): () => void
+    plan(project: string, rootId: string): Promise<void>
     edit(project:string, rootId:string): Promise<void>
     limit(): Promise<number>
     setLimit(value: number): Promise<void>

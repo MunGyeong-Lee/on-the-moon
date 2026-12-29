@@ -37,6 +37,7 @@ try {
   const token = randomUUID()
   const commands = ['codex', 'claude', 'gemini']
   let editCalls = 0
+  const proposal = {tasks:['one','two'].map(id=>({id,prompt:'planned-'+id,dependsOn:[]}))}
   // Only the test runner touches the recording files, even during a held call.
   server = createServer({ allowHalfOpen: true }, socket => {
     sockets.add(socket)
@@ -60,6 +61,7 @@ try {
         const base = join(dir, command)
         await appendFile(base + '.calls', args + '\n')
         if (args === '--version') return socket.end('mock-version\n')
+        if (input.startsWith('요청을 실행하거나 파일을 변경하지 말고')) return socket.end(JSON.stringify(proposal))
         await writeFile(base + '.stdin', input)
         if (existsSync(base + '.hold')) {
           for (let i = 0; i < 100 && !socket.destroyed && existsSync(base + '.hold'); i++) await delay(100)
@@ -1329,6 +1331,58 @@ esac
   await applyEdit()
   assert.equal(await readFile(target,'utf8'),'한도 해제 후 단일 재개')
   assert.equal(await readFile(join(changedFolder,'unrelated'),'utf8'),'keep')
+  // Plan review and per-task permissions are independent.
+  const beforePlan = editCalls
+  const policyForPlan = (automatic, preset) => reopened.evaluate(async ([name,automatic,preset,id])=>{
+    const policy = await window.moon.decisions.settings(name)
+    policy.selfDrive = automatic
+    policy.allowedModelIds = [id]
+    policy.presets.openai = preset
+    await window.moon.decisions.saveSettings(name,policy)
+  },[projectName,automatic,preset,cli.id])
+  await policyForPlan(false,'ask')
+  await reopened.getByRole('button',{name:'변경사항',exact:true}).click()
+  await reopened.getByLabel('실행 선택',{exact:true}).selectOption(held)
+  await reopened.getByRole('button',{name:'작업 계획 요청'}).click()
+  await reopened.getByRole('button',{name:'결정사항',exact:true}).click()
+  const planCard = reopened.locator('.decision').filter({hasText:'하위 작업 계획 확인'})
+  await planCard.getByText(/planned-one.*planned-two/s).waitFor()
+  assert.equal(editCalls,beforePlan)
+  await planCard.getByRole('button',{name:'승인',exact:true}).click()
+  const approvals = reopened.locator('.decision').filter({hasText:'CLI 격리 편집'}).filter({hasText:'응답 대기'})
+  await approvals.nth(1).waitFor()
+  assert.equal(editCalls,beforePlan)
+  for (const id of ['one','two']) {
+    await approvals.filter({hasText:'planned-'+id}).getByRole('button',{name:'거절',exact:true}).click()
+  }
+  assert.equal(editCalls,beforePlan)
+  await policyForPlan(true,'fullAccess')
+  const plan = () => reopened.evaluate(args=>window.moon.orchestration.plan(...args),[projectName,held])
+  const baseline = new Set((await reopened.evaluate(()=>window.moon.listRuns())).map(row=>row.id))
+  await plan()
+  assert.equal(editCalls,beforePlan+2)
+  const branches = (await reopened.evaluate(()=>window.moon.listRuns())).filter(row=>!baseline.has(row.id))
+  assert.equal(branches.length,2)
+  assert.ok(branches.every(row=>row.messageId===held && row.status==='completed'))
+  const seen = []
+  for (const branch of branches) {
+    const args = [projectName,branch.id]
+    const review = await reopened.evaluate(args=>window.moon.orchestration.review(...args),args)
+    seen.push(review.changes[0].diff.match(/planned-(one|two)/)[1])
+    await reopened.evaluate(args=>window.moon.orchestration.finish(...args),[...args,review.revision,'discard'])
+  }
+  assert.deepEqual(seen.sort(),['one','two'])
+  assert.equal(await readFile(target,'utf8'),'한도 해제 후 단일 재개')
+  proposal.tasks[1].id='one'
+  await assert.rejects(plan(),/작업 ID/)
+  assert.equal(editCalls,beforePlan+2)
+  const usageDb = new DatabaseSync(join(budgetDir,'moon.sqlite'),{readOnly:true})
+  try {
+    const calls = usageDb.prepare('SELECT tokens FROM call_usage WHERE run_id=?').all(held)
+    assert.equal(calls.length,4) // original, two valid plans and one rejected proposal
+    assert.ok(calls.every(row=>row.tokens===null))
+  } finally { usageDb.close() }
+  await policyForPlan(false,'fullAccess')
   // Interrupt a real sandboxed process after a write and before it returns.
   await writeFile(join(dir,'codex'), `#!/bin/bash
 /bin/cat > interrupted.txt
@@ -1352,7 +1406,8 @@ esac
     assert.equal(JSON.parse(inspection.prepare('SELECT snapshot FROM runs WHERE id=?').get(interrupted.runId).snapshot).status,'failed')
     const restoredPage=await open(budgetDir)
     const afterInterrupt = await reports(restoredPage)
-    assert.deepEqual(afterInterrupt.slice(0,-1),received.slice(1))
+    assert.deepEqual(afterInterrupt.slice(0,received.length-1),received.slice(1))
+    assert.deepEqual(afterInterrupt.slice(received.length-1,-1).map(row=>row.kind),['decision','decision','completed','completed'])
     assert.equal(afterInterrupt.at(-1).kind,'error')
     const review=await restoredPage.evaluate(args=>window.moon.orchestration.review(...args),[projectName,interrupted.runId])
     assert.equal(review.changes[0].path,'interrupted.txt')

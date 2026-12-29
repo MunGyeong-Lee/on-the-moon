@@ -17,6 +17,7 @@ function token(value: unknown, field: string): string {
 
 export function registerOrchestrationController(handle: Handle, runs: ReviewService,
   edit: {
+    plan(project: string, rootId: string): Promise<void>
     request(project: string, rootId: string): Promise<void>
     pendingReports(project: string): InboxReport[]
     markProcessed(project: string, id: number): boolean
@@ -28,6 +29,8 @@ export function registerOrchestrationController(handle: Handle, runs: ReviewServ
       throw new Error('잘못된 보고 ID입니다.')
     return edit.markProcessed(token(project, '프로젝트'), id)
   })
+  handle('orchestration:plan', (project:unknown, rootId:unknown) =>
+    edit.plan(token(project, '프로젝트'), token(rootId, '원본 요청')))
   handle('orchestration:edit', (project:unknown, rootId:unknown) =>
     edit.request(token(project, '프로젝트'), token(rootId, '원본 요청')))
   handle('orchestration:limit', () => runs.limit())
