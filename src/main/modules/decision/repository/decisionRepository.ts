@@ -10,6 +10,10 @@ export function createDecisionRepository(db: DatabaseSync) {
     requestId TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL,
     title TEXT NOT NULL, reason TEXT NOT NULL, modelId TEXT, createdAt INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS decision_continuations (
+    requestId TEXT PRIMARY KEY REFERENCES decisions(id), fingerprint TEXT NOT NULL,
+    claimed INTEGER NOT NULL DEFAULT 0
+  );
   CREATE INDEX IF NOT EXISTS decisions_by_session ON decisions(sessionId,requestId)`)
 
   function records(sessionId: string, requestId?: string): DecisionRecord[] {
@@ -36,7 +40,7 @@ export function createDecisionRepository(db: DatabaseSync) {
       db.prepare(`INSERT INTO decision_settings(project,settings) VALUES (?,?)
         ON CONFLICT(project) DO UPDATE SET settings=excluded.settings`).run(project, JSON.stringify(settings))
     },
-    insert(requestId: string, records: DecisionRecord[]) {
+    insert(requestId: string, records: DecisionRecord[], fingerprint?: string) {
       const insert = db.prepare(`INSERT INTO decisions
         (id,sessionId,requestId,kind,status,title,reason,modelId,createdAt) VALUES (?,?,?,?,?,?,?,?,?)`)
       db.exec('SAVEPOINT receive_decision')
@@ -45,11 +49,22 @@ export function createDecisionRepository(db: DatabaseSync) {
           insert.run(record.id, record.sessionId, requestId, record.kind, record.status,
             record.title, record.reason, record.modelId ?? null, record.createdAt)
         }
+        if (fingerprint) db.prepare('INSERT INTO decision_continuations(requestId,fingerprint) VALUES (?,?)')
+          .run(requestId, fingerprint)
         db.exec('RELEASE receive_decision')
       } catch (error) {
         db.exec('ROLLBACK TO receive_decision; RELEASE receive_decision')
         throw error
       }
+    },
+    claim(sessionId: string, requestId: string, fingerprint: string) {
+      const result = db.prepare(`UPDATE decision_continuations SET claimed=1
+        WHERE requestId=? AND fingerprint=? AND claimed=0
+        AND EXISTS (SELECT 1 FROM decisions WHERE id=? AND sessionId=? AND requestId=?)
+        AND NOT EXISTS (SELECT 1 FROM decisions WHERE sessionId=? AND requestId=?
+          AND (status NOT IN ('approved','automatic') OR kind='configure'))`)
+        .run(requestId, fingerprint, requestId, sessionId, requestId, sessionId, requestId)
+      if (!result.changes) throw new Error('이어갈 수 없는 요청입니다.')
     },
     update(sessionId: string, id: string, status: 'approved' | 'rejected') {
       const result = db.prepare("UPDATE decisions SET status=? WHERE sessionId=? AND id=? AND status='waiting'")

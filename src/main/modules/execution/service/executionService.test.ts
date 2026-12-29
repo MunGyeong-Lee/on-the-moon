@@ -1,3 +1,4 @@
+import { createDecisionStore } from '../../decision/service/decisionService'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -587,4 +588,60 @@ it('records API zero and missing CLI usage against their own calls without crede
     vi.unstubAllGlobals()
     execFile.mockReset()
   }
+})
+
+function approvalFixture() {
+  const { run } = setup()
+  db.exec(`CREATE TABLE projects(name TEXT PRIMARY KEY);
+    INSERT INTO projects VALUES ('A');
+    CREATE TABLE sessions(id TEXT PRIMARY KEY, project TEXT);
+    INSERT INTO sessions VALUES ('home','A')`)
+  const store = createDecisionStore(db, list)
+  const open = () => createRuns(createExecutionRepository(db), { run, list }, () => {}, sessions, agents, store)
+  const queue = open()
+  const request = { kind: 'execution', action: 'command' } as const
+  const waiting = queue.startAi('a', 'original', 'home', request)
+  const id = waiting.decisionId!
+  const resume = (owner = queue, key = waiting.ownerKey!, requestId = id) =>
+    owner.resumeAi(requestId, key, 'a', 'original', 'home', request, 'A')
+  return { store, queue, open, run, id, resume }
+}
+
+it('requires explicit continuation after approval and restart, with no replay', async () => {
+  const { store, queue, open, run, id, resume } = approvalFixture()
+  run.mockResolvedValue({ text: 'ok', tokens: 1 })
+  expect(() => resume()).toThrow()
+  store.respond('home', id, 'approve')
+  await Promise.resolve()
+  expect(queue.list()).toEqual([])
+  queue.close()
+  const reopened = open()
+  await Promise.resolve()
+  expect(run).not.toHaveBeenCalled()
+  expect(() => resume()).toThrow()
+  expect(() => resume(reopened, 'other')).toThrow()
+  expect(() => resume(reopened, undefined, 'wrong')).toThrow()
+  expect(run).not.toHaveBeenCalled()
+  expect(resume(reopened).decisionId).toBe(id)
+  expect(() => resume(reopened)).toThrow()
+  await vi.waitFor(() => expect(reopened.list()[0].status).toBe('completed'))
+  expect(run).toHaveBeenCalledOnce()
+  expect(store.list('home')).toHaveLength(1)
+})
+
+it('blocks rejected requests and rechecks automatic decisions before a queued provider call', async () => {
+  const { store, queue, run, id, resume } = approvalFixture()
+  store.respond('home', id, 'reject')
+  expect(() => resume()).toThrow()
+  const defaults = store.settings('A')
+  store.saveSettings('A', { ...defaults, selfDrive: true })
+  const request = { kind: 'decision', action: 'command', reason: 'proposal' } as const
+  const waiting = queue.startAi('a', 'task', 'home', request)
+  const next = waiting.decisionId!
+  store.respond('home', next + ':execution', 'approve')
+  queue.resumeAi(next, waiting.ownerKey!, 'a', 'task', 'home', request, 'A')
+  store.saveSettings('A', defaults)
+  await Promise.resolve()
+  expect(queue.list()[0].status).toBe('failed')
+  expect(run).not.toHaveBeenCalled()
 })

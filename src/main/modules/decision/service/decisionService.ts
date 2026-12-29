@@ -1,8 +1,9 @@
+import { createHash } from 'node:crypto'
 import type { Provider } from '../../model/dto/model'
 import type { DecisionRequest, DecisionResult, ProjectPolicy } from '../dto/decision'
 import { permissionFor, selectModel } from '../domain/policy'
 import type { DatabaseSync } from 'node:sqlite'
-import type { DecisionAnswer, DecisionSettings } from '../dto/decision'
+import type { AiRequestBinding, DecisionAnswer, DecisionSettings } from '../dto/decision'
 import { answeredStatus, decisionRecords } from '../domain/state'
 import { createDecisionRepository } from '../repository/decisionRepository'
 
@@ -77,7 +78,42 @@ export function createDecisionStore(db: DatabaseSync, models: () => RegisteredMo
     return { ...record, status }
   }
 
-  function receive(sessionId: string, id: string, title: string, request: DecisionRequest, currentModelId: string) {
+  // Bind approval to the original inputs without storing the conversation prompt.
+  function fingerprint(sessionId: string, request: DecisionRequest, currentModelId: string, input: AiRequestBinding) {
+    return createHash('sha256').update(JSON.stringify([
+      sessionId, input.ownerKey, input.project, currentModelId, input.modelId, input.provider, input.mode, input.prompt,
+      request.kind, request.action, request.reason, request.requiredDifficulty,
+      request.recommendations?.map(candidate => [candidate.modelId, candidate.capability, candidate.cost])
+    ])).digest('hex')
+  }
+
+  function checkContinuation(sessionId: string, id: string, request: DecisionRequest,
+    currentModelId: string, input: AiRequestBinding) {
+    const project = repository.project(sessionId)
+    const records = repository.records(sessionId, id)
+    const registered = models()
+    const result = evaluate(project, request, currentModelId, registered)
+    const model = registered.find(item => item.id === input.modelId)
+    const approved = (kind: DecisionRequest['kind']) =>
+      records.some(record => record.kind === kind && record.status === 'approved')
+    if (!input.ownerKey || project !== input.project || model?.provider !== input.provider
+      || (result.modelId ?? currentModelId) !== input.modelId
+      || result.decision === 'configure' || result.permission === 'unsupported'
+      || (result.decision === 'waiting' && !approved(request.kind))
+      || (result.permission === 'waiting' && !approved('execution'))
+      || !records.length || records.some(record => record.kind === 'configure'
+        || !['automatic', 'approved'].includes(record.status)))
+      throw new Error('승인 또는 현재 실행 정책을 확인하세요.')
+  }
+
+  function claimContinuation(sessionId: string, id: string, request: DecisionRequest,
+    currentModelId: string, input: AiRequestBinding) {
+    checkContinuation(sessionId, id, request, currentModelId, input)
+    repository.claim(sessionId, id, fingerprint(sessionId, request, currentModelId, input))
+  }
+
+  function receive(sessionId: string, id: string, title: string, request: DecisionRequest, currentModelId: string,
+    input?: AiRequestBinding) {
     const project = repository.project(sessionId)
     if (!id.trim() || !title.trim() || !['decision', 'model', 'execution'].includes(request.kind)
       || (request.kind === 'execution' && !request.action)
@@ -87,12 +123,13 @@ export function createDecisionStore(db: DatabaseSync, models: () => RegisteredMo
     if (existing.length) return existing
     const result = evaluate(project, request, currentModelId, models())
     const records = decisionRecords(sessionId, id, title, request, result)
-    repository.insert(id, records)
+    repository.insert(id, records, input && records.some(record => record.status === 'waiting' && record.kind !== 'configure')
+      ? fingerprint(sessionId, request, currentModelId, input) : undefined)
     changed(sessionId)
     return records
   }
 
-  return { settings, saveSettings, evaluate, list, explain, respond, receive }
+  return { settings, saveSettings, evaluate, list, explain, respond, receive, claimContinuation, checkContinuation }
 }
 
 export type DecisionStore = ReturnType<typeof createDecisionStore>
