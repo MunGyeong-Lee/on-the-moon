@@ -1217,6 +1217,7 @@ esac
   await assert.rejects(budgetPage.evaluate(id=>window.moon.budget.resume(id),held))
   assert.equal((await readFile(join(dir,'codex.calls'),'utf8')).slice(callsBefore.length).trim().split("\n").filter(Boolean).length,1)
   await budgetPage.evaluate(() => window.stopBudgetAlerts())
+  await modal.getByRole('button',{name:'닫기'}).click()
   for (const provider of ['openai','anthropic','gemini']) {
     const probe = await budgetPage.evaluate(provider=>window.moon.saveModel({
       provider, mode:'cli', model:'mock-probe', temperature:0, maxTokens:50
@@ -1228,19 +1229,19 @@ esac
   try {
     assert.deepEqual(legacyRow(legacyDb),beforeLegacy)
   } finally { legacyDb.close() }
-  { // A desktop confirmation resumes the existing child. Its changes outlive Electron.
+  { // The decision tab resumes the existing child. Its changes outlive Electron.
   await app.evaluate(({dialog},path)=>{
     dialog.showOpenDialog = async () => ({canceled:false,filePaths:[path]})
-    globalThis.editDialogs = []
-    dialog.showMessageBox = async (_win,options) => {
-      globalThis.editDialogs.push(options.detail)
-      return {response: globalThis.editDialogs.length === 1 ? 0 : 1}
-    }
+    dialog.showMessageBox = async () => { throw new Error('편집 승인은 결정사항 탭에서만 처리합니다.') }
   },changedFolder)
   const projectName = '내 프로젝트'
   assert.equal(await budgetPage.evaluate(name=>window.moon.workspace.choose(name),projectName),changedFolder)
   const edit = () => budgetPage.evaluate(([name,id])=>window.moon.orchestration.edit(name,id),[projectName,held])
-  await assert.rejects(edit(),/취소/)
+  await budgetPage.getByRole('button',{name:'결정사항',exact:true}).click()
+  const card = budgetPage.locator('.decision').filter({hasText:'CLI 격리 편집'}).filter({hasText:'응답 대기'})
+  const refused = assert.rejects(edit(),/취소/)
+  await card.getByRole('button',{name:'거절',exact:true}).click()
+  await refused
   const preset = value => budgetPage.evaluate(async ([name,value]) => {
     const policy = await window.moon.decisions.settings(name)
     policy.presets.openai=value
@@ -1248,17 +1249,19 @@ esac
   },[projectName,value])
   await assert.rejects(preset('acceptEdits'))
   await preset('approveForMe')
-  const actions = await Promise.allSettled([edit(),edit()])
+  const finished = Promise.allSettled([edit(),edit()])
+  await card.getByRole('button',{name:'승인',exact:true}).click()
+  const actions = await finished
   assert.equal(actions.filter(r=>r.status==='fulfilled').length,1,JSON.stringify(actions))
-  const dialogs = await app.evaluate(()=>globalThis.editDialogs)
-  assert.equal(dialogs.length,2)
+  const records = view => view.evaluate(()=>window.moon.decisions.list('home'))
   const children = (await budgetPage.evaluate(()=>window.moon.listRuns())).filter(r=>r.messageId===held && r.id!==held)
   assert.deepEqual(children.map(r=>r.status).sort(),['completed','failed'])
   const child = children.find(r=>r.status==='completed')
-  assert.ok(dialogs[1].includes(child.id))
+  assert.equal((await records(budgetPage)).find(row=>row.id===child.id).status,'approved')
+  await assert.rejects(budgetPage.evaluate(id=>window.moon.decisions.respond('home',id,'approve'),child.id))
   await preset('fullAccess')
   await edit()
-  assert.equal(await app.evaluate(()=>globalThis.editDialogs.length),2)
+  assert.ok((await records(budgetPage)).some(row=>row.kind==='execution' && row.status==='automatic'))
   const extra = (await budgetPage.evaluate(()=>window.moon.listRuns())).find(r=>r.messageId===held && r.id!==child.id && r.status==='completed')
   assert.ok(extra)
   const discardArgs = [projectName,extra.id]
@@ -1307,6 +1310,25 @@ esac
     assert.equal(review.changes[0].path,'interrupted.txt')
     assert.equal(inspection.prepare('SELECT count(*) AS n FROM pending_reviews').get().n,1)
     assert.equal(existsSync(join(changedFolder,'interrupted.txt')),false)
+    await restoredPage.evaluate(async name=>{
+      const policy=await window.moon.decisions.settings(name)
+      policy.presets.openai='ask'
+      await window.moon.decisions.saveSettings(name,policy)
+    },projectName)
+    const waiting=restoredPage.evaluate(args=>window.moon.orchestration.edit(...args),[projectName,held]).catch(()=>{})
+    let unanswered
+    for(let n=0;n<80 && !unanswered;n++) {
+      unanswered=(await records(restoredPage)).find(row=>row.status==='waiting' && row.kind==='execution')
+      if(!unanswered) await delay(50)
+    }
+    assert.ok(unanswered)
+    await app.close()
+    await waiting
+    const afterQuit=await open(budgetDir)
+    assert.equal((await records(afterQuit)).find(row=>row.id===unanswered.id).status,'cancelled')
+    await assert.rejects(afterQuit.evaluate(id=>window.moon.decisions.respond('home',id,'approve'),unanswered.id))
+    assert.equal(inspection.prepare('SELECT count(*) AS n FROM call_usage WHERE run_id=?').get(unanswered.id).n,0)
+    assert.equal(inspection.prepare('SELECT count(*) AS n FROM pending_reviews').get().n,1)
   } finally { inspection.close() }
   }
   assert.deepEqual(errors, [])

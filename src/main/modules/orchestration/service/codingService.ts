@@ -15,7 +15,7 @@ type Approval = Request & { runId: string; preset: string }
 export function createCodingService(
   runs: ReturnType<typeof createRuns>, projects: ReturnType<typeof createProjects>,
   models: () => Model[], budget: ReturnType<typeof createBudget>, metrics: ReturnType<typeof createMetrics>,
-  decisions: Pick<DecisionStore, 'settings'>, confirm: (input: Approval) => Promise<boolean>, shutdown: AbortSignal
+  decisions: DecisionStore, shutdown: AbortSignal
 ) {
   const pending = new Map<string, Request>()
   const approved = new Map<string, Approval>()
@@ -57,7 +57,7 @@ export function createCodingService(
     }
   }, undefined, {
     projects,
-    async approve({ task, runId }, directory) {
+    async approve({ task, runId, sessionId }, directory) {
       const request = pending.get(task.id)
       if (!request || !runId || directory !== request.directory || !await isRepository(directory)) return false
       validate(request)
@@ -65,11 +65,20 @@ export function createCodingService(
       const permission = permissionFor(request.model.provider, preset, 'edit')
       if (permission === 'unsupported') return false
       const input = { ...request, runId, preset }
-      // A desktop confirmation belongs only to this live child. Never replay it at startup.
-      if (permission === 'waiting' && await confirm(input) !== true) {
-        failures.set(task.id, '편집 승인을 취소했습니다.')
-        return false
-      }
+      const action = {kind:'execution', action:'edit',
+        reason: [request.project, directory, request.model.model, '원본 요청 ' + request.rootId,
+          '격리 폴더에서만 편집하며 원본 반영은 별도로 선택합니다.'].join(' · ')} as const
+      const binding = {ownerKey: randomUUID(), project: request.project, prompt: request.prompt,
+        modelId: request.model.id, provider: request.model.provider, mode: request.model.mode}
+      const [record] = decisions.receive(sessionId, runId, 'CLI 격리 편집 · ' + runId, action, request.model.id, binding)
+      if (permission === 'waiting') {
+        if (!await decisions.waitForApproval(sessionId, runId, shutdown)) {
+          failures.set(task.id, '편집 승인을 취소했습니다.')
+          return false
+        }
+        validate(input)
+        decisions.claimContinuation(sessionId, runId, action, request.model.id, binding)
+      } else if (record.status !== 'automatic') return false
       validate(input)
       approved.set(task.id, input)
       return true

@@ -70,10 +70,36 @@ export function createDecisionStore(db: DatabaseSync, models: () => RegisteredMo
     return record
   }
 
+  const owners = new Map<string, (accepted: boolean) => void>()
+  function waitForApproval(sessionId: string, id: string, signal: AbortSignal) {
+    if (owners.has(id) || explain(sessionId, id).status !== 'waiting')
+      throw new Error('승인 대기 요청을 확인하세요.')
+    return new Promise<boolean>((resolve, reject) => {
+      function finish(accepted: boolean) {
+        signal.removeEventListener('abort', cancel)
+        owners.delete(id)
+        resolve(accepted)
+      }
+      function cancel() {
+        try {
+          repository.update(sessionId, id, 'cancelled')
+          finish(false)
+        } catch (error) {
+          owners.delete(id)
+          reject(error)
+        }
+      }
+      owners.set(id, finish)
+      if (signal.aborted) cancel()
+      else signal.addEventListener('abort', cancel, {once:true})
+    })
+  }
+
   function respond(sessionId: string, id: string, answer: DecisionAnswer) {
     const record = explain(sessionId, id)
     const status = answeredStatus(record, answer)
     repository.update(sessionId, id, status)
+    owners.get(id)?.(status === 'approved')
     changed(sessionId)
     return { ...record, status }
   }
@@ -129,7 +155,7 @@ export function createDecisionStore(db: DatabaseSync, models: () => RegisteredMo
     return records
   }
 
-  return { settings, saveSettings, evaluate, list, explain, respond, receive, claimContinuation, checkContinuation }
+  return { settings, saveSettings, evaluate, list, explain, respond, receive, waitForApproval, claimContinuation, checkContinuation }
 }
 
 export type DecisionStore = ReturnType<typeof createDecisionStore>
