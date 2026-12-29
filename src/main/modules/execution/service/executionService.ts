@@ -1,3 +1,4 @@
+import { revise } from '../domain/revisions'
 import { intentPrompt, parseIntent } from '../../conversation/domain/intent'
 import type { Registration } from '../dto/run'
 import type { createProjects } from '../../project/service/projectService'
@@ -140,8 +141,13 @@ export function createRuns(
     const intent = parseIntent(raw)
     run.intent = 'invalid'
     if (!intent) return raw
-    if (intent.kind === 'change') return intent.answer
-    if (intent.prompt) {
+    if (intent.kind === 'change') {
+      const target = tasks.find(task => task.id === intent.targetId)
+      if (!target || !run.project) return intent.answer
+      const latest = registrations(run.project).find(task => task.id === target.id)
+      if (!latest || latest.sourceId !== target.sourceId) return intent.answer
+      run.registration = revise(latest, run.id, intent.prompt)
+    } else if (intent.prompt) {
       const previous = tasks.find(task => task.id === intent.targetId)
       if (intent.kind === 'resume' && previous?.status !== 'waiting') return intent.answer
       run.registration = {
