@@ -5,6 +5,7 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import { openStorage } from '../../../infrastructure/database/storage'
 import { createDecisionStore } from '../../decision/service/decisionService'
 import { runReview } from './reviewService'
+import { runRetry, type FailedAttempt } from './retryService'
 import type { Operation } from './executionGuard'
 
 function fixture() {
@@ -27,6 +28,13 @@ function fixture() {
     return open().list('s')
   }
   return { guard, controller, reopen }
+}
+
+function failure(): FailedAttempt {
+  return { failure: 'transient', retryAt: 0, checks: {
+    waitUntil: vi.fn(), waitOnline: vi.fn(), online: () => true,
+    lookup: vi.fn(async () => 'not-started' as const)
+  } }
 }
 
 it('rechecks every action and persists one third rejection in the decisions tab', async () => {
@@ -53,4 +61,45 @@ it('skips verification and blocks rework after a budget change', async () => {
   expect(guard.authorize.mock.calls.map(([operation]) => operation)).toEqual(['inspect','rework'])
   expect(rework).not.toHaveBeenCalled()
   expect(reopen()[0].reason).toContain('예산')
+})
+
+it.each(['authorize','withinBudget','isolated'] as const)('blocks retry when %s fails', async key => {
+  const { guard, reopen } = fixture()
+  if (key === 'authorize') guard.authorize.mockResolvedValue(false)
+  else guard[key].mockReturnValue(false)
+  const attempt = vi.fn()
+  expect(await runRetry(guard, { attempt, save: vi.fn() }, failure())).toBe('stopped')
+  expect(attempt).not.toHaveBeenCalled()
+  expect(reopen()).toMatchObject([{ id: 'retry:child' }])
+})
+
+it('rechecks the old result after approval and avoids a duplicate', async () => {
+  const { guard } = fixture()
+  const failed = failure()
+  failed.checks.lookup = vi.fn().mockResolvedValueOnce('not-started').mockResolvedValueOnce('completed')
+  const attempt = vi.fn()
+  expect(await runRetry(guard, { attempt, save: vi.fn() }, failed)).toBe('recovered')
+  expect(attempt).not.toHaveBeenCalled()
+})
+
+it('limits retries for one run while independent review succeeds', async () => {
+  const { guard, reopen } = fixture()
+  const attempt = vi.fn(async () => failure())
+  const save = vi.fn()
+  const results = await Promise.all([
+    runRetry(guard, { attempt, save }, failure()),
+    runReview({ ...guard, runId: 'peer' }, { verify: null, inspect: async () => ({ approved: true }), rework: vi.fn(), save: vi.fn() })
+  ])
+  expect(results).toEqual(['stopped','completed'])
+  expect(attempt.mock.calls).toEqual([[1],[2]])
+  expect(save.mock.calls.map(([,d]) => d.action)).toEqual(['retry','retry','stop'])
+  expect(reopen()).toMatchObject([{ id: 'retry:child', reason: '재시도 한도 도달' }])
+})
+
+it('aborts before invocation when shutdown interrupts authorization', async () => {
+  const { guard, controller } = fixture()
+  guard.authorize.mockImplementation(async () => { controller.abort(); return true })
+  const attempt = vi.fn()
+  await expect(runRetry(guard, { attempt, save: vi.fn() }, failure())).rejects.toThrow()
+  expect(attempt).not.toHaveBeenCalled()
 })
