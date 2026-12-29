@@ -29,7 +29,11 @@ export function Flow({runs,run,pick,models,hasOriginal,...context}:DecisionConte
   const focusSelection=useRef(false)
   const decisions=useDecisions(context.sessionId)
   const unknown=runs.filter(item=>item.status==='queued' && item.steps.some(step=>step.logs.at(-1)==='사용량 미상 · 사용자 확인 필요'))
-  const pending=unknown.length+decisions.records.filter(item=>item.status==='waiting').length
+  const registered=new Map<string,NonNullable<Run['registration']>>()
+  for(const row of runs) if(row.status==='completed' && row.registration)registered.set(row.registration.id,row.registration)
+  const tasks=[...registered.values()].filter(task=>task.status!=='completed')
+  const questions=tasks.filter(task=>task.status==='waiting')
+  const pending=questions.length+unknown.length+decisions.records.filter(item=>item.status==='waiting').length
   const queue=runs.filter(active)
   const selected=runs.find(item=>item.id===run?.id)
   const visible=tab===3?queue:runs
@@ -46,10 +50,13 @@ export function Flow({runs,run,pick,models,hasOriginal,...context}:DecisionConte
     <header><Icon/><h2>{tabs[tab]}</h2>{tab===0 && selected && <Badge status={selected.status}/>}</header>
     <div className="tabs" role="group" aria-label="작업 보기">{icons.map((Item,i)=><button key={i} aria-pressed={tab===i} aria-label={tabs[i]} title={tabs[i]} onClick={()=>setTab(i)}><Item/>{tabs[i]}{i===1 && pending>0 && <span className="pending" aria-hidden>{pending}</span>}</button>)}</div>
     <section className="scroll" aria-label={tabs[tab]}>
+      {tab===3 && tasks.map(task=><article key={task.id}>{task.prompt} · {task.reason ?? ({waiting:'결정 대기',queued:'대기',running:'진행 중',review:'검토',completed:'완료',held:'보류',replanning:'재계획'})[task.status]}</article>)}
+      {tab===1 && questions.map(task=><article key={task.id}>{task.prompt}
+        <button onClick={()=>context.ask('작업 '+task.id+' · '+task.prompt+'\n')}>대화에서 답하기</button></article>)}
       {tab===4 && <RunLimit/>}
       {tab===1 && unknown.map(item=><UnknownUsage key={item.id} project={context.project} run={item}/>)}
       {tab===1 && <Decisions {...context} {...decisions} models={models}/>}
-      {tab===1 && (unknown.length || decisions.records.length || decisions.error || !decisions.loaded) ? null : (tab===0 || tab===4) && runs.length ? <>
+      {(tab===3 && tasks.length && !visible.length) || tab===1 && (questions.length || unknown.length || decisions.records.length || decisions.error || !decisions.loaded) ? null : (tab===0 || tab===4) && runs.length ? <>
         <select ref={element=>{
           if(element && focusSelection.current){
             focusSelection.current=false

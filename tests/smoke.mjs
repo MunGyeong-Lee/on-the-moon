@@ -1186,6 +1186,10 @@ esac
   {
     const view=await open(join(dir,'registration'))
     const id=await view.evaluate(async()=> (await window.moon.saveModel({provider:'openai',mode:'cli',model:'intent',temperature:0.5,maxTokens:200})).id)
+    await app.evaluate(({dialog},path)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[path]})},changedFolder)
+    await view.evaluate(()=>window.moon.workspace.choose('내 프로젝트'))
+    await view.getByRole('button',{name:'결정사항',exact:true}).click()
+    const approval=view.locator('.decision').filter({hasText:'CLI 격리 편집'}).filter({hasText:'응답 대기'})
     const cards=view.getByRole('region',{name:'등록 작업'})
     async function turn(prompt, kind, size) {
       const before=await cliCalls()
@@ -1205,11 +1209,21 @@ esac
     }
     await turn('세션 인증은 어떻게 동작해?','answer',0)
     await turn('로그인 화면을 세션 인증으로 구현해줘.','create',1)
+    await approval.waitFor({timeout:6000})
+    assert.equal(editCalls,0)
+    await approval.getByRole('button',{name:'승인',exact:true}).click()
+    await cards.filter({hasText:'변경 검토'}).waitFor({timeout:6000})
+    assert.equal(editCalls,1)
+    assert.equal(existsSync(join(changedFolder,'reviewed.txt')),false)
     await turn('설계만 정하자. 구현은 나중에.','design',1)
     const waiting=await turn('방식을 정해 로그인 구현','wait',2)
     assert.equal(await turn('세션으로 하자','resume',2),waiting)
     await cards.filter({hasText:'세션으로 로그인'}).waitFor()
+    await approval.getByRole('button',{name:'거절',exact:true}).click()
+    await cards.filter({hasText:'보류'}).waitFor({timeout:6000})
     await turn('잘못된 구조','invalid',2)
+    assert.equal(editCalls,1)
+    editCalls=0
     await app.close()
   }
   const budgetDir = join(dir, 'budget-restart')

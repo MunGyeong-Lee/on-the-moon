@@ -261,8 +261,8 @@ function App(){
           <ResumePanel key={r.id} run={r} session={current} project={project}
             busy={resuming!==null} resume={()=>void resume(r)}/>)}
         {[...registrations.values()].map(task=><section key={task.id} aria-label="등록 작업">
-          <strong>{task.status==='waiting'?'결정 대기':'작업 대기'}</strong> · {task.prompt}
-          <div>작업 ID {task.id}</div>
+          <strong>{({waiting:'결정 대기',queued:'작업 대기',running:'편집 진행',review:'변경 검토',completed:'반영 완료',held:'보류',replanning:'재계획'})[task.status]}</strong> · {task.prompt}
+          <div>작업 ID {task.id}</div>{task.reason && <div>{task.reason}</div>}
         </section>)}
         <div ref={bottom}/>
       </div>

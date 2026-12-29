@@ -129,6 +129,19 @@ export function createRuns(
     return [...tasks.values()]
   }
 
+  let dispatch: ((project:string, task:Registration)=>void) | undefined
+  function connectTasks(handler: NonNullable<typeof dispatch>) { dispatch=handler }
+
+  function updateTask(project:string, task:Registration, status:Registration['status'], reason?:string) {
+    const current = registrations(project).find(item => item.id === task.id)
+    if (!current || current.sourceId !== task.sourceId) return false
+    const turn = list().find(item => item.id === task.sourceId && item.project === project)
+    if (!turn?.registration) return false
+    turn.registration = { ...current, status, reason }
+    save(turn)
+    return true
+  }
+
   function visibleTasks(run: Run, provider: Provider) {
     if (!run.sessionId || !run.project) return []
     const shared = selections.has(run) || repo.allowsHistory(run.sessionId, provider)
@@ -222,6 +235,8 @@ export function createRuns(
         if (run.status === 'completed') pending.delete(run.id)
         save(run)
         if (controller.signal.aborted) return
+        if (run.status === 'completed' && run.project && run.registration && run.registration.status !== 'waiting')
+          dispatch?.(run.project, run.registration)
       }
     } catch (error) {
       if (!controller.signal.aborted) stop(run, error instanceof Error ? error.message : '실행 실패', true)
@@ -444,6 +459,7 @@ export function createRuns(
         const run = createRun(root.modelId, root.prompt)
         Object.assign(run, { project: assignment.project, sessionId: assignment.sessionId,
           messageId: root.id, response: root.response, provider: model.provider })
+        run.revisionId = registrations(assignment.project).find(task => task.id === root.id)?.sourceId
         const step = run.steps[0]
         run.steps = [step]
         step.id = assignment.stepId
@@ -481,5 +497,15 @@ export function createRuns(
     }, parallelism ?? limit)
   }
 
-  return { registrations, inspectResume, resume, coordinate, limit, setLimit, finishReview: localTasks.finish, reviewChanges: localTasks.review, list, resumeBudget, recordSelection, listSelections, start, startAi, resumeAi, cancel, close, ensureIdle }
+  async function finishReview(project:string, id:string, revision:string, action:'apply'|'discard') {
+    const child=list().find(row=>row.project===project && row.id===id)
+    const task=registrations(project).find(row=>row.id===child?.messageId)
+    if(action==='apply' && child?.revisionId && child.revisionId!==task?.sourceId)
+      throw new Error('요구사항이 변경되어 이전 결과를 반영할 수 없습니다.')
+    await localTasks.finish(project,id,revision,action)
+    if(task && task.sourceId===child?.revisionId && task.status==='review')
+      updateTask(project,task,action==='apply'?'completed':'held',action==='discard'?'변경을 폐기했습니다.':undefined)
+  }
+
+  return { connectTasks, updateTask, registrations, inspectResume, resume, coordinate, limit, setLimit, finishReview, reviewChanges: localTasks.review, list, resumeBudget, recordSelection, listSelections, start, startAi, resumeAi, cancel, close, ensureIdle }
 }
