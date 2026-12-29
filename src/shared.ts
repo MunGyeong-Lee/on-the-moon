@@ -14,6 +14,10 @@ import type { BudgetAlert, BudgetLimit, BudgetSummary } from './main/modules/bud
 export type { BudgetAlert, BudgetLimit, BudgetSummary } from './main/modules/budget/dto/budget'
 
 export interface Moon {
+  workspace: {
+    get(project: string): Promise<string | null>
+    choose(project: string): Promise<string | null>
+  }
  budget: {
    list():Promise<BudgetLimit[]>
    save(limit:BudgetLimit):Promise<void>

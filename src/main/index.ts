@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { createAppState, openStorage } from './infrastructure/database/storage'
 import { createHandle, registerStorage } from './common/ipc'
 import { createProjectRepository } from './modules/project/repository/projectRepository'
+import { registerProjectController } from './modules/project/controller/projectController'
 import { createProjects } from './modules/project/service/projectService'
 import { createConversationRepository } from './modules/conversation/repository/conversationRepository'
 import { createSessions } from './modules/conversation/service/conversationService'
@@ -75,6 +76,7 @@ else {
       db.close()
     })
     const handle = createHandle(win)
+    registerProjectController(handle, projects)
     registerStorage(handle, createAppState(db))
     registerConversationController(handle, sessions, changed)
     registerAgentController(handle, agents, changed)

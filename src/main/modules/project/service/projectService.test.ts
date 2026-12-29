@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, realpathSync, renameSync, symlinkSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { createProjectRepository } from '../repository/projectRepository'
 import { createProjects } from './projectService'
 
@@ -53,5 +53,72 @@ it('keeps existing IDs on a name conflict and rejects duplicate main or queue ID
     expect(projectRows(db)).toEqual([{ name: 'A', mainId: 'main-a', queueId: 'queue-a' }])
   } finally {
     db.close()
+  }
+})
+
+import { registerProjectController } from '../controller/projectController'
+import { dialog } from 'electron'
+vi.mock('electron', () => ({ dialog: { showOpenDialog: vi.fn(), showMessageBox: vi.fn() } }))
+
+it('isolates persistent folders and checks native selection, confirmation and path identity', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'moon-folders-')))
+  const [a, b, c] = ['a', 'b', 'c'].map(name => join(root, name))
+  const file = join(root, 'db')
+  let db = new DatabaseSync(file)
+  try {
+    for (const path of [a, b, c]) mkdirSync(path)
+    const projects = createProjects(createProjectRepository(db))
+    projects.ensure('A')
+    projects.ensure('B')
+    const handlers = new Map<string, (...args: string[]) => unknown>()
+    registerProjectController((key, fn) => handlers.set(key, fn as (...args: string[]) => unknown), projects)
+    const choose = handlers.get('workspace:choose')!
+    const get = handlers.get('workspace:get')!
+    const pick = vi.mocked(dialog.showOpenDialog)
+    const confirm = vi.mocked(dialog.showMessageBox)
+    await expect(choose('A', a)).rejects.toThrow()
+    await expect(choose('missing')).rejects.toThrow()
+    expect(pick).not.toHaveBeenCalled()
+    pick.mockResolvedValueOnce({ canceled: true, filePaths: [] })
+    expect(await choose('A')).toBeNull()
+    const select = (path: string) => pick.mockResolvedValueOnce({ canceled: false, filePaths: [path] })
+    select(a)
+    expect(await choose('A')).toBe(a)
+    expect(await get('B')).toBeNull()
+    select(b)
+    expect(await choose('B')).toBe(b)
+    expect(confirm).not.toHaveBeenCalled()
+    select(c)
+    confirm.mockResolvedValueOnce({ response: 0, checkboxChecked: false })
+    expect(await choose('A')).toBe(a)
+    expect(await get('A')).toBe(a)
+    select(c)
+    confirm.mockResolvedValueOnce({ response: 1, checkboxChecked: false })
+    expect(await choose('A')).toBe(c)
+    db.close()
+    db = new DatabaseSync(file)
+    const reopened = createProjects(createProjectRepository(db))
+    expect(reopened.getWorkspace('A')).toBe(c)
+    expect(reopened.getWorkspace('B')).toBe(b)
+    symlinkSync(b, join(c, 'link'))
+    mkdirSync(join(c, 'inside'))
+    expect(reopened.resolveWorkspace('A', 'inside')).toBe(join(c, 'inside'))
+    for (const path of ['../b', b, 'link', 'link/child'])
+      expect(() => reopened.resolveWorkspace('A', path)).toThrow()
+    await expect(reopened.chooseWorkspace('A', async () => a, async () => {
+      renameSync(a, a + '-old')
+      mkdirSync(a)
+      return true
+    })).rejects.toThrow('교체')
+    expect(reopened.getWorkspace('A')).toBe(c)
+    renameSync(c, c + '-old')
+    symlinkSync(b, c)
+    expect(() => reopened.getWorkspace('A')).toThrow('심볼릭')
+    rmSync(c)
+    mkdirSync(c)
+    expect(() => reopened.getWorkspace('A')).toThrow('교체')
+  } finally {
+    if (db.isOpen) db.close()
+    rmSync(root, { recursive: true, force: true })
   }
 })
