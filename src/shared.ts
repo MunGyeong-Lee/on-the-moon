@@ -13,6 +13,8 @@ export type { DecisionSettings, DecisionAnswer, DecisionRecord, PermissionPreset
 import type { BudgetAlert, BudgetLimit, BudgetSummary } from './main/modules/budget/dto/budget'
 export type { BudgetAlert, BudgetLimit, BudgetSummary } from './main/modules/budget/dto/budget'
 
+export type VerificationSettings = { enabled: boolean; file: string; args: string[] }
+
 export type ReviewAction = 'apply' | 'discard'
 export interface ChangeReview {
   revision: string
@@ -52,6 +54,8 @@ export interface Moon {
     finish(project: string, runId: string, revision: string, action: ReviewAction): Promise<void>
   }
   workspace: {
+    getVerification(project: string): Promise<VerificationSettings | null>
+    saveVerification(project: string, value: VerificationSettings | null): Promise<VerificationSettings | null>
     get(project: string): Promise<string | null>
     choose(project: string): Promise<string | null>
   }

@@ -122,3 +122,73 @@ it('isolates persistent folders and checks native selection, confirmation and pa
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+it('persists verification per project and clears only on confirmed folder changes', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'moon-verification-')))
+  const path = join(root, 'db')
+  const a = join(root, 'a'), b = join(root, 'b')
+  let db = new DatabaseSync(path)
+  try {
+    mkdirSync(a)
+    mkdirSync(b)
+    const projects = createProjects(createProjectRepository(db))
+    projects.ensure('A')
+    projects.ensure('B')
+    const config = { enabled: true, file: '/bin/cat', args: ['a b', '한글'] }
+    expect(projects.getVerification('A')).toBeNull()
+    await projects.chooseWorkspace('A', async () => a, async () => true)
+    expect(projects.saveVerification('A', config)).toEqual(config)
+    expect(projects.getVerification('B')).toBeNull()
+    const disabled = { ...config, enabled: false }
+    projects.saveVerification('B', disabled)
+    db.close()
+    db = new DatabaseSync(path)
+    const reopened = createProjects(createProjectRepository(db))
+    const select = (folder: string, confirmed: boolean) =>
+      reopened.chooseWorkspace('A', async () => folder, async () => confirmed)
+    await select(a, true)
+    await select(b, false)
+    expect(reopened.getVerification('A')).toEqual(config)
+    await select(b, true)
+    expect(reopened.getVerification('A')).toBeNull()
+    reopened.saveVerification('A', config)
+    renameSync(b, b + '-old')
+    mkdirSync(b)
+    expect(() => reopened.getVerification('A')).toThrow('교체')
+    await select(b, true)
+    expect(reopened.getVerification('A')).toBeNull()
+    expect(reopened.getVerification('B')).toEqual(disabled)
+    expect(reopened.saveVerification('B', null)).toBeNull()
+    expect(reopened.getVerification('B')).toBeNull()
+  } finally {
+    if (db.isOpen) db.close()
+    rmSync(root, { recursive: true })
+  }
+})
+
+it('rejects malformed verification IPC without replacing a saved command', async () => {
+  const db = new DatabaseSync(':memory:')
+  try {
+    const projects = createProjects(createProjectRepository(db))
+    projects.ensure('A')
+    const handlers = new Map<string, (...args: unknown[]) => unknown>()
+    registerProjectController((key, fn) => handlers.set(key, fn as (...args: unknown[]) => unknown), projects)
+    const save = handlers.get('workspace:saveVerification')!
+    const get = handlers.get('workspace:getVerification')!
+    const config = { enabled: false, file: '/bin/cat', args: [] }
+    expect(await save('A', config)).toEqual(config)
+    for (const args of [[], ['A'], ['A', config, true], [' A', config], ['missing', config], ['A', undefined]])
+      await expect(save(...args)).rejects.toThrow()
+    await expect(get('A', true)).rejects.toThrow()
+    for (const patch of [
+      { enabled: 1 }, { file: 'cat' }, { file: '/tmp/cat' }, { file: '/bin/../bin/cat' },
+      { file: '/bin/no-such-moon-tool' }, { args: 'x' }, { args: [3] }, { args: ['x\n'] },
+      { args: ['\0'] }, { args: Array(129).fill('') }, { args: ['a'.repeat(4097)] }, { shell: true }
+    ]) await expect(save('A', { ...config, ...patch })).rejects.toThrow()
+    expect(await get('A')).toEqual(config)
+    db.exec("UPDATE project_verification SET settings='invalid'")
+    await expect(get('A')).rejects.toThrow('저장된')
+  } finally {
+    db.close()
+  }
+})
