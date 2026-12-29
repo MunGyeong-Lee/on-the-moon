@@ -86,7 +86,10 @@ case "$*" in
     recorded=$(printf '%s\\0' '${token}' '${command}' workspace-write '' | /usr/bin/nc -n 127.0.0.1 ${server.address().port})
     test "$recorded" = recorded || exit 16
     test -f .git || exit 14
+    test ! -e reviewed.txt || exit 17
     /bin/cat > reviewed.txt || exit 15
+    echo predecessor-output
+    if [ "$(/bin/cat reviewed.txt)" = planned-failure ]; then exit 18; fi
     exit 0 ;;
 esac
 {
@@ -1373,13 +1376,49 @@ esac
   }
   assert.deepEqual(seen.sort(),['one','two'])
   assert.equal(await readFile(target,'utf8'),'한도 해제 후 단일 재개')
-  proposal.tasks[1].id='one'
+  // A join gates on success only. Each CLI receives its own prompt and a fresh tree.
+  const graphTask = (id,...dependsOn) => ({id,prompt:'planned-'+id,dependsOn})
+  async function runGraph(tasks, expected, failed) {
+    proposal.tasks = tasks
+    const prior = new Set((await reopened.evaluate(()=>window.moon.listRuns())).map(row=>row.id))
+    const count = editCalls
+    if (failed) await assert.rejects(plan(),/편집 실패/)
+    else await plan()
+    const children = (await reopened.evaluate(()=>window.moon.listRuns())).filter(row=>!prior.has(row.id))
+    assert.equal(editCalls-count,expected.length)
+    assert.equal(children.length,expected.length)
+    const steps = new Map()
+    for (const child of children) {
+      const args = [projectName, child.id]
+      const review = await reopened.evaluate(args=>window.moon.orchestration.review(...args),args)
+      assert.equal(review.changes.length,1)
+      const additions = review.changes[0].diff.split('\n').filter(line=>line.startsWith('+') && !line.startsWith('+++'))
+      assert.equal(additions.length,1)
+      const id = additions[0].slice('+planned-'.length)
+      assert.equal(additions[0],'+planned-'+id)
+      steps.set(id,child.steps[0])
+      await reopened.evaluate(args=>window.moon.orchestration.finish(...args),[...args,review.revision,'discard'])
+    }
+    assert.deepEqual([...steps.keys()].sort(),expected)
+    for (const [id,step] of steps) {
+      assert.equal(step.status,id==='failure'?'failed':'completed')
+      const parents = tasks.find(task=>task.id===id).dependsOn.map(key=>steps.get(key))
+      assert.deepEqual(step.dependsOn,parents.map(parent=>parent.id))
+      assert.ok(parents.every(parent=>parent.endedAt<=step.startedAt))
+    }
+    assert.equal(await readFile(target,'utf8'),'한도 해제 후 단일 재개')
+  }
+  await runGraph([graphTask('a'),graphTask('b','a'),graphTask('c','a'),graphTask('d','b','c')],
+    ['a','b','c','d'],false)
+  await runGraph([graphTask('root'),graphTask('failure','root'),graphTask('independent','root'),graphTask('blocked','failure','independent')],
+    ['failure','independent','root'],true)
+  proposal.tasks = [graphTask('one'),graphTask('one')]
   await assert.rejects(plan(),/작업 ID/)
-  assert.equal(editCalls,beforePlan+2)
+  assert.equal(editCalls,beforePlan+9)
   const usageDb = new DatabaseSync(join(budgetDir,'moon.sqlite'),{readOnly:true})
   try {
     const calls = usageDb.prepare('SELECT tokens FROM call_usage WHERE run_id=?').all(held)
-    assert.equal(calls.length,4) // original, two valid plans and one rejected proposal
+    assert.equal(calls.length,6) // original, four valid plans and one rejected proposal
     assert.ok(calls.every(row=>row.tokens===null))
   } finally { usageDb.close() }
   await policyForPlan(false,'fullAccess')
@@ -1407,7 +1446,8 @@ esac
     const restoredPage=await open(budgetDir)
     const afterInterrupt = await reports(restoredPage)
     assert.deepEqual(afterInterrupt.slice(0,received.length-1),received.slice(1))
-    assert.deepEqual(afterInterrupt.slice(received.length-1,-1).map(row=>row.kind),['decision','decision','completed','completed'])
+    assert.deepEqual(afterInterrupt.slice(received.length-1,-3).map(row=>row.kind),['decision','decision',...Array(7).fill('completed')])
+    assert.deepEqual(afterInterrupt.slice(-3,-1).map(row=>row.kind).sort(),['completed','error'])
     assert.equal(afterInterrupt.at(-1).kind,'error')
     const review=await restoredPage.evaluate(args=>window.moon.orchestration.review(...args),[projectName,interrupted.runId])
     assert.equal(review.changes[0].path,'interrupted.txt')
