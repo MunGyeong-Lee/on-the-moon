@@ -1,4 +1,5 @@
-import { createDecisionStore } from '../../decision/service/decisionService'
+import { createBudget } from '../../budget/service/budgetService'
+import { createDecisionService, createDecisionStore } from '../../decision/service/decisionService'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -644,4 +645,41 @@ it('blocks rejected requests and rechecks automatic decisions before a queued pr
   await Promise.resolve()
   expect(queue.list()[0].status).toBe('failed')
   expect(run).not.toHaveBeenCalled()
+})
+
+it.each([false, true])('holds FIFO at exactly 100 percent and resumes once with Self Drive %s', async selfDrive => {
+  db = new DatabaseSync(':memory:')
+  const metrics = createMetrics(createMetricsRepository(db))
+  const budget = createBudget(db, metrics)
+  const policy = createDecisionService(() => ({ selfDrive, allowedModelIds: ['a'] }))
+  const run = vi.fn(async () => ({ text: 'ok', tokens: 100 }))
+  const queue = createRuns(createExecutionRepository(db),
+    { list: () => [{ id: 'a', provider: 'openai', mode: 'api' }], run },
+    () => {}, sessions, agents, policy, metrics, budget)
+  const limit = { project: 'A', period: 'day', unit: 'tokens', enabled: true, amount: 100 } as const
+  budget.save(limit)
+  const send = (text: string) => selfDrive
+    ? queue.startAi('a', text, 'home', {kind:'model', requiredDifficulty:1,
+        recommendations:[{modelId:'a', capability:1, cost:0}]}).runId!
+    : queue.start('a', text)
+  try {
+    send('first')
+    const second = send('second')
+    const third = send('third')
+    const read = (id: string) => queue.list().find(row => row.id === id)!
+    await vi.waitFor(() => expect(read(second).steps[1].logs).toContain('예산 한도 도달 · 일시정지'))
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(() => queue.resumeBudget(second)).toThrow()
+    expect(read(third).status).toBe('queued')
+    queue.start('a', 'independent', 'foreign')
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2))
+    budget.save({...limit, enabled:false})
+    queue.resumeBudget(second)
+    expect(() => queue.resumeBudget(second)).toThrow()
+    await vi.waitFor(() => expect(read(third).status).toBe('completed'))
+    expect(run).toHaveBeenCalledTimes(4)
+    expect(metrics.list().map(row=>row.runId)).toEqual(expect.arrayContaining([second, third]))
+  } finally {
+    queue.close()
+  }
 })

@@ -1,0 +1,123 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { expect, it, onTestFinished, vi } from 'vitest'
+import type { Usage } from '../../metrics/dto/usage'
+import { createMetricsRepository } from '../../metrics/repository/metricsRepository'
+import { createMetrics } from '../../metrics/service/metricsService'
+import { createBudget } from './budgetService'
+
+const now = new Date(2026, 1, 2, 12).getTime()
+const api = { project: 'p', runId: 'r', createdAt: now, modelId: 'm', provider: 'openai',
+  mode: 'api', tokens: 100, estimatedCostUsd: 100, callId: 'a' } as const
+const limit = { project: null, period: 'day', unit: 'tokens', amount: 100, enabled: true } as const
+
+function setup() {
+  const dir = mkdtempSync(join(tmpdir(), 'moon-budget-'))
+  const path = join(dir, 'budget.sqlite')
+  const changed = vi.fn()
+  let db: DatabaseSync
+  onTestFinished(() => {
+    if (db.isOpen) db.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  function open() {
+    if (db?.isOpen) db.close()
+    db = new DatabaseSync(path)
+    const metrics = createMetrics(createMetricsRepository(db))
+    const budget = createBudget(db, metrics, changed)
+    return { ...budget, changed, record: metrics.record, open,
+      check: (mode: Usage['mode'] = 'api') => budget.check('p', 'r', mode, now) }
+  }
+  return open()
+}
+
+for (const period of ['day', 'month', 'task'] as const) {
+  for (const unit of ['tokens', 'usd'] as const) {
+    it(`restores ${period} ${unit} and alerts only once per crossing`, () => {
+      const b = setup()
+      b.save({ ...limit, period, unit })
+      let total = 0
+      for (const amount of [79, 1, 19, 1, 1]) {
+        total += amount
+        b.record({ ...api, callId: String(total), tokens: amount, estimatedCostUsd: amount })
+        expect(b.check()).toBe(total >= 100 ? 'limit' : null)
+        expect(b.changed).toHaveBeenCalledTimes(total >= 100 ? 2 : total >= 80 ? 1 : 0)
+      }
+      expect(b.open().check()).toBe('limit')
+      expect(b.changed.mock.calls.map(([alert]) => alert.threshold)).toEqual([80, 100])
+    })
+  }
+}
+
+it('defaults off and preserves settings on invalid updates', () => {
+  const b = setup()
+  b.record({ ...api, tokens: 101 })
+  expect(b.check()).toBeNull()
+  b.save({ ...limit, enabled: false })
+  expect(b.check()).toBeNull()
+  b.save({ ...limit, thresholds: [55] })
+  expect(() => b.save({ ...limit, thresholds: [101] })).toThrow()
+  expect(b.check()).toBe('limit')
+  expect(b.changed.mock.calls.map(([alert]) => alert.threshold)).toEqual([55])
+})
+
+it('isolates local periods, projects and runs', () => {
+  const b = setup()
+  b.record({ ...api, project: 'q', createdAt: now - 86400000 })
+  b.record({ ...api, callId: 'b', runId: 'other', createdAt: new Date(2026, 0, 31).getTime() })
+  b.save(limit)
+  b.save({ ...limit, period: 'month', project: 'p' })
+  b.save({ ...limit, period: 'task' })
+  expect(b.check()).toBeNull()
+  b.save({ ...limit, period: 'month' })
+  expect(b.check()).toBe('limit')
+})
+
+it('keeps subscription charges separate and keeps unknown usage blocked after inspection', () => {
+  const b = setup()
+  b.record({ ...api, mode: 'cli', estimatedCostUsd: null, subscriptionUnits: 101 })
+  b.save({ ...limit, unit: 'usd' })
+  expect(b.check()).toBeNull()
+  b.save({ ...limit, unit: 'subscription' })
+  expect(b.check('cli')).toBe('limit')
+  b.record({ ...api, callId: 'b', estimatedCostUsd: null })
+  expect(b.check()).toBe('unknown')
+  expect(b.changed).toHaveBeenLastCalledWith(expect.objectContaining({ used: null }))
+  const rows = b.summary('p', 'r', now)
+  expect(rows.find(row => row.limit.unit === 'usd')).toMatchObject({
+    used: null, reason: 'unknown', alerts: [{ threshold: null, used: null }]
+  })
+  expect(b.check()).toBe('unknown')
+  b.record({ ...api, callId: 'c', estimatedCostUsd: null })
+  expect(b.check()).toBe('unknown')
+  b.record({ ...api, callId: 'd' })
+  expect(b.check()).toBe('limit')
+})
+
+it('applies a single task limit only to the selected run, including unknown tokens', () => {
+  const b = setup()
+  b.record({ ...api, tokens: null })
+  b.save({ ...limit, period: 'task', project: 'p', runId: 'other' })
+  expect(b.check()).toBeNull()
+  b.save({ ...limit, period: 'task', project: 'p', runId: 'r' })
+  expect(b.check('cli')).toBe('unknown')
+})
+
+it('reports applicable limits without consuming notifications', () => {
+  const b = setup()
+  b.save(limit)
+  b.save({ ...limit, project: 'q' })
+  b.save({ ...limit, period: 'month', enabled: false })
+  b.record(api)
+  const rows = b.summary('p', 'r', now)
+  expect(rows).toHaveLength(2)
+  expect(rows.find(row => row.limit.enabled)).toMatchObject({
+    used: 100, reason: 'limit', alerts: [{ threshold: 80 }, { threshold: 100 }]
+  })
+  expect(rows.find(row => !row.limit.enabled)).toMatchObject({ used: 100, reason: null, alerts: [] })
+  expect(b.changed).not.toHaveBeenCalled()
+  expect(b.check()).toBe('limit')
+  expect(b.changed).toHaveBeenCalledTimes(2)
+})
