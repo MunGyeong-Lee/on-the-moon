@@ -114,10 +114,9 @@ export function createCodingService(
     }
     validate(request)
     const tasks = parsePlan(raw)
-    if (tasks.some(task => task.dependsOn.length))
-      throw new Error('선행 변경 전달 방식이 정해질 때까지 의존 작업이 있는 계획은 배정하지 않습니다.')
     const action = { kind:'decision', reason: [
       '원본 요청 ' + rootId, model.model, '검증된 계획입니다. 승인 시 각 작업의 실행 권한을 따로 확인합니다.',
+      '선행 작업의 성공 여부만 확인합니다. 각 작업은 원본에서 따로 시작하며 선행 변경과 출력을 받지 않습니다. 합류 성공은 통합 검증을 뜻하지 않습니다.',
       ...tasks.map(task => JSON.stringify(task))
     ].join('\n') } as const
     const binding = {ownerKey:randomUUID(), project, prompt, modelId:model.id, provider:model.provider, mode:model.mode}
