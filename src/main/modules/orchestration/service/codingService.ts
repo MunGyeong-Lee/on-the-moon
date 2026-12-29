@@ -1,3 +1,4 @@
+import { reviewEdit, type ReviewSetup } from './codingReview'
 import { runRetry } from '../../execution/service/retryService'
 import type { Registration } from '../../execution/dto/run'
 import { parsePlan, planPrompt } from '../domain/plan'
@@ -22,7 +23,8 @@ export function createCodingService(
   models: () => Model[], budget: Pick<ReturnType<typeof createBudget>, 'check'>, metrics: Pick<ReturnType<typeof createMetrics>, 'record'>,
   decisions: DecisionStore, shutdown: AbortSignal,
   generate?: (modelId: string, prompt: string, signal: AbortSignal) => Promise<{ text: string; tokens: number | null }>,
-  compare?: (project: string, registration: Registration) => Pick<DecisionRequest, 'requiredDifficulty' | 'recommendations'> | undefined
+  compare?: (project: string, registration: Registration) => Pick<DecisionRequest, 'requiredDifficulty' | 'recommendations'> | undefined,
+  reviewSetup?: (runId:string) => ReviewSetup | undefined
 ) {
   const pending = new Map<string, Request>()
   const approved = new Map<string, Approval>()
@@ -86,7 +88,14 @@ export function createCodingService(
           createdAt, mode: 'cli', tokens: null, subscriptionUnits: null })
         budget.check(project, input.rootId, 'cli')
       }
-      await send({kind:'completed', text:'격리 편집 완료'})
+      const verdict = await reviewEdit(reviewSetup?.(runId))
+      if (verdict === 'stopped') {
+        failures.set(task.id, '검수 중단 · 결정사항을 확인하세요.')
+        await send({kind:'error', text:'검수 중단'})
+        throw new Error('검수 중단')
+      }
+      await send({kind:'completed', text:verdict === 'pending'
+        ? '격리 편집 완료 · 검증 명령 미설정 · 메인 검수 보류' : '격리 편집 및 메인 검수 완료'})
     }
   }, undefined, {
     projects,
