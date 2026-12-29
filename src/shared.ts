@@ -20,8 +20,22 @@ export interface ChangeReview {
   conflicts: { path: string; lineOverlap: boolean; runId: string }[]
 }
 
+export interface InboxReport {
+  id: number
+  project: string
+  sessionId: string
+  messageId: string
+  from: string
+  kind: 'completed' | 'decision' | 'error'
+  text: string
+  processed: number
+}
+
 export interface Moon {
   orchestration: {
+    pendingReports(project: string): Promise<InboxReport[]>
+    markProcessed(project: string, id: number): Promise<boolean>
+    onReport(callback: (id: number) => void): () => void
     edit(project:string, rootId:string): Promise<void>
     limit(): Promise<number>
     setLimit(value: number): Promise<void>

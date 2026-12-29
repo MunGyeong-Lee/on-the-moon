@@ -107,7 +107,7 @@ else {
     registerModelController(handle, providers, changed)
     registerDecisionController(handle, decisions, changed)
     registerExecutionController(handle, runs)
-    registerOrchestrationController(handle, runs, edit.request)
+    registerOrchestrationController(handle, runs, edit)
     function originalTask(project: string | null, id: string) {
       if (!id) return id
       const run = runs.list().find(candidate => candidate.id === id)
