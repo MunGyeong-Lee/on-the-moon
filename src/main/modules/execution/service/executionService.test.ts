@@ -437,3 +437,29 @@ it('never substitutes a completed derivative for a failed original even with dir
   expect(run.mock.calls[0][1]).toBe('next')
   queue.close()
 })
+
+it('keeps orphaned turns in run details but excludes them on direct switch and subsequent granted requests', async () => {
+  const { queue, run } = setup()
+  const repo = createExecutionRepository(db)
+  const original = {
+    id: 'original', modelId: 'a', provider: 'openai', prompt: 'question', response: 'answer',
+    createdAt: 1, status: 'completed', project: 'A', sessionId: 'one'
+  } as const
+  const orphan = { ...original, messageId: 'missing', prompt: 'private', response: 'hidden' }
+  repo.save({ ...orphan, id: 'child', steps: [] })
+  repo.save({ ...original, steps: [] })
+  repo.save({ ...orphan, id: 'retry', modelId: 'b', provider: 'anthropic', steps: [] })
+  repo.save({ ...orphan, id: 'resume', messageId: 'also-missing', prompt: 'other', response: 'secret', steps: [] })
+  run.mockResolvedValue({ text: 'ok', tokens: 1 })
+  queue.start('b', 'switch', 'one', main, 'anthropic')
+  queue.start('b', 'follow-up', 'one', main)
+  await vi.waitFor(() => expect(queue.list()[0].status).toBe('completed'))
+  const turns = run.mock.calls.map(call => JSON.parse(call[1].split('\n')[1]))
+  const allowed = { user: 'question', assistant: 'answer' }
+  expect(turns).toEqual([[allowed], [allowed, { user: 'switch', assistant: 'ok' }]])
+  expect(queue.list('one').filter(item => item.messageId).map(({ id, prompt, response }) =>
+    [id, prompt, response])).toEqual([
+    ['resume', 'other', 'secret'], ['retry', 'private', 'hidden'], ['child', 'private', 'hidden']
+  ])
+  queue.close()
+})

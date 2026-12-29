@@ -20,6 +20,7 @@ export function RunDetails({run,Badge}:{run:Run; Badge:ComponentType<{status:Sta
 
   return <>
     <p className="runPrompt">{run.prompt}</p>
+    <p className="runPrompt" aria-label="응답">{run.response||(['queued','running'].includes(run.status)?'응답을 기다리고 있습니다…':'응답이 없습니다.')}</p>
     {!run.steps.length && <small>기록된 단계가 없습니다.</small>}
     {run.steps.map((step,index)=>{
       const stopped=step.status==='failed'||step.status==='cancelled'
