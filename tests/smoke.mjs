@@ -65,7 +65,14 @@ try {
         await appendFile(base + '.calls', args + '\n')
         if (args === '--version') return socket.end('mock-version\n')
         if (input.startsWith('요청을 실행하거나 파일을 변경하지 말고')) return socket.end(JSON.stringify(proposal))
-        await writeFile(base + '.stdin', input)
+        const context = input.startsWith('한 번의 응답으로') ? JSON.parse(input.split('\n').at(-1)) : null
+        await writeFile(base + '.stdin', context?.prompt ?? input)
+        if (context?.prompt.endsWith('세션 인증은 어떻게 동작해?')) return socket.end(JSON.stringify({kind:'answer',answer:'설명'}))
+        if (context?.prompt.endsWith('로그인 화면을 세션 인증으로 구현해줘.')) return socket.end(JSON.stringify({kind:'create',answer:'구현 요청',prompt:'세션 인증 로그인'}))
+        if (context?.prompt.endsWith('설계만 정하자. 구현은 나중에.')) return socket.end(JSON.stringify({kind:'design',answer:'설계 기록'}))
+        if (context?.prompt.endsWith('방식을 정해 로그인 구현')) return socket.end(JSON.stringify({kind:'wait',answer:'방식 확인',prompt:'로그인 방식 미정'}))
+        if (context?.prompt.endsWith('세션으로 하자')) return socket.end(JSON.stringify({kind:'resume',answer:'방식 확정',targetId:context.tasks.find(t=>t.status==='waiting')?.id,prompt:'세션으로 로그인'}))
+        if (context?.prompt.endsWith('잘못된 구조')) return socket.end('{"kind":"create"}')
         if (existsSync(base + '.hold')) {
           for (let i = 0; i < 100 && !socket.destroyed && existsSync(base + '.hold'); i++) await delay(100)
         } else await delay(600)
@@ -1174,6 +1181,35 @@ esac
     assert.equal(rows.length,3)
     assert.deepEqual(states(rows),['review','ready',undefined])
     assert.equal(await cliCalls(),count+2)
+    await app.close()
+  }
+  {
+    const view=await open(join(dir,'registration'))
+    const id=await view.evaluate(async()=> (await window.moon.saveModel({provider:'openai',mode:'cli',model:'intent',temperature:0.5,maxTokens:200})).id)
+    const cards=view.getByRole('region',{name:'등록 작업'})
+    async function turn(prompt, kind, size) {
+      const before=await cliCalls()
+      const key=await view.evaluate(([id,prompt])=>window.moon.startRun(id,prompt,'home'),[id,prompt])
+      const until=Date.now()+6000
+      for(;;){
+        const row=(await view.evaluate(()=>window.moon.listRuns())).find(r=>r.id===key)
+        if(row?.status==='completed'){
+          assert.equal(row.intent,kind)
+          assert.equal(await cliCalls(),before+1)
+          await view.waitForFunction(n=>document.querySelectorAll('[aria-label="등록 작업"]').length===n,size)
+          return row.registration?.id
+        }
+        if(Date.now()>until)assert.fail(prompt)
+        await delay(30)
+      }
+    }
+    await turn('세션 인증은 어떻게 동작해?','answer',0)
+    await turn('로그인 화면을 세션 인증으로 구현해줘.','create',1)
+    await turn('설계만 정하자. 구현은 나중에.','design',1)
+    const waiting=await turn('방식을 정해 로그인 구현','wait',2)
+    assert.equal(await turn('세션으로 하자','resume',2),waiting)
+    await cards.filter({hasText:'세션으로 로그인'}).waitFor()
+    await turn('잘못된 구조','invalid',2)
     await app.close()
   }
   const budgetDir = join(dir, 'budget-restart')

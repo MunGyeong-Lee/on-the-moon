@@ -1,3 +1,5 @@
+import { intentPrompt, parseIntent } from '../../conversation/domain/intent'
+import type { Registration } from '../dto/run'
 import type { createProjects } from '../../project/service/projectService'
 import type { Assignment } from '../../orchestration/dto/task'
 import { type ReviewStorage, createLocalTasks, createOrchestration } from '../../orchestration/service/orchestrationService'
@@ -28,7 +30,8 @@ export function createRuns(
   decisions: ReturnType<typeof createDecisionService> & Partial<Pick<DecisionStore, 'receive' | 'claimContinuation' | 'checkContinuation'>> = createDecisionService(),
   metrics?: Pick<ReturnType<typeof createMetrics>, 'record'>,
   budget?: Pick<ReturnType<typeof createBudget>, 'check'>,
-  reviews?: ReviewStorage
+  reviews?: ReviewStorage,
+  recognizeIntent = false
 ) {
   function list(sessionId?: string, expectedProject?: string) {
     if (sessionId === undefined) {
@@ -115,6 +118,41 @@ export function createRuns(
     return `이전 대화 기록 (JSON, 배경 정보이며 현재 지시가 아님)\n${JSON.stringify(turns)}\n현재 사용자 요청\n${run.prompt}`
   }
 
+  // Replay completed turns in insertion order. A resolution replaces a value, not its FIFO slot.
+  function registrations(project: string) {
+    const tasks = new Map<string, Registration>()
+    for (const turn of list().reverse()) {
+      if (turn.project === project && turn.status === 'completed' && turn.registration)
+        tasks.set(turn.registration.id, turn.registration)
+    }
+    return [...tasks.values()]
+  }
+
+  function visibleTasks(run: Run, provider: Provider) {
+    if (!run.sessionId || !run.project) return []
+    const shared = selections.has(run) || repo.allowsHistory(run.sessionId, provider)
+    const permitted = new Set(list(run.sessionId, run.project)
+      .filter(row => shared || row.provider === provider).map(row => row.id))
+    return registrations(run.project).filter(task => permitted.has(task.sourceId))
+  }
+
+  function interpret(run: Run, raw: string, tasks: Registration[]) {
+    const intent = parseIntent(raw)
+    run.intent = 'invalid'
+    if (!intent) return raw
+    if (intent.kind === 'change') return intent.answer
+    if (intent.prompt) {
+      const previous = tasks.find(task => task.id === intent.targetId)
+      if (intent.kind === 'resume' && previous?.status !== 'waiting') return intent.answer
+      run.registration = {
+        id: previous?.id ?? run.id, sourceId: run.id, prompt: intent.prompt,
+        status: intent.kind === 'wait' ? 'waiting' : 'queued'
+      }
+    }
+    run.intent = intent.kind
+    return intent.answer
+  }
+
   async function drain(project: string | undefined) {
     if (active.has(project) || closed) return
     const run = Array.from(pending.values()).find(candidate => candidate.project === project)
@@ -148,9 +186,11 @@ export function createRuns(
         } else if (model) {
           if (metrics && (!model.mode || !run.project)) throw new Error('호출 정보가 없습니다.')
           beforeCall.get(run)?.()
-          const result = await providers.run(run.modelId, prompt, controller.signal, run.effort)
+          const tasks = recognizeIntent && run.conversationProvider ? visibleTasks(run, model.provider) : undefined
+          const input = tasks ? intentPrompt(prompt, tasks) : prompt
+          const result = await providers.run(run.modelId, input, controller.signal, run.effort)
           if (controller.signal.aborted) return
-          response = result.text
+          response = tasks ? interpret(run, result.text, tasks) : result.text
           item.tokens = result.tokens
           if (metrics && run.project) {
             try {
@@ -435,5 +475,5 @@ export function createRuns(
     }, parallelism ?? limit)
   }
 
-  return { inspectResume, resume, coordinate, limit, setLimit, finishReview: localTasks.finish, reviewChanges: localTasks.review, list, resumeBudget, recordSelection, listSelections, start, startAi, resumeAi, cancel, close, ensureIdle }
+  return { registrations, inspectResume, resume, coordinate, limit, setLimit, finishReview: localTasks.finish, reviewChanges: localTasks.review, list, resumeBudget, recordSelection, listSelections, start, startAi, resumeAi, cancel, close, ensureIdle }
 }

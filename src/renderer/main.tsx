@@ -93,6 +93,10 @@ function App(){
     catch(e){setError(errorText(e))}
     finally{setResuming(null)}
   }
+  const registrations=new Map<string,NonNullable<Run['registration']>>()
+  for(const turn of runs){
+    if(turn.status==='completed' && turn.registration)registrations.set(turn.registration.id,turn.registration)
+  }
   const conversations=history.filter(isOriginal)
   const chatRuns=conversations.filter(r=>belongs(r)===current)
   const projectRuns=history.filter(r=>r.project===project || (!r.project && sessions.some(s=>s.project===project && belongs(r)===s.id)))
@@ -256,6 +260,10 @@ function App(){
         {runs.filter(r=>r.resumeState && (!r.project||r.project===project)).map(r=>
           <ResumePanel key={r.id} run={r} session={current} project={project}
             busy={resuming!==null} resume={()=>void resume(r)}/>)}
+        {[...registrations.values()].map(task=><section key={task.id} aria-label="등록 작업">
+          <strong>{task.status==='waiting'?'결정 대기':'작업 대기'}</strong> · {task.prompt}
+          <div>작업 ID {task.id}</div>
+        </section>)}
         <div ref={bottom}/>
       </div>
       {error&&<div role="alert" className="row danger">{error}<button onClick={()=>setError('')} aria-label="오류 닫기"><X/></button></div>}
