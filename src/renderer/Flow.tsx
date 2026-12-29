@@ -1,15 +1,21 @@
 import { useRef, useState } from 'react'
-import { CircleCheck, CircleStop, Clock3, GitFork, LoaderCircle, TriangleAlert, MessageCircleQuestion, Bot, ListOrdered, Files } from 'lucide-react'
+import { CircleHelp, CircleCheck, CircleStop, Clock3, GitFork, LoaderCircle, TriangleAlert, MessageCircleQuestion, Bot, ListOrdered, Files } from 'lucide-react'
 import type { Run, Status, Model } from '../shared'
 import { RunDetails } from './RunDetails'
 import { label } from './Models'
 
 export const active=(r:Run)=>r.status==='queued'||r.status==='running'
 const states = {
-  queued:['대기',Clock3],running:['실행 중',LoaderCircle],completed:['완료',CircleCheck],
+  queued:['큐 대기',Clock3],running:['실행 중',LoaderCircle],completed:['완료',CircleCheck],
+  waitingForResponse:['응답 대기',MessageCircleQuestion],unknown:['상태 미상',CircleHelp],
   failed:['실패',TriangleAlert],cancelled:['취소됨',CircleStop]
 } as const
-export function Badge({status}:{status:Status}) {
+function displayStatus(value:unknown) {
+  return typeof value==='string' && Object.hasOwn(states,value)
+    ? value as keyof typeof states : 'unknown'
+}
+export function Badge({status:input}:{status:Status|'waitingForResponse'}) {
+  const status=displayStatus(input)
   const [name,Icon]=states[status]
   return <span className={'badge '+status}><Icon aria-hidden/>{name}</span>
 }
@@ -42,7 +48,7 @@ export function Flow({runs,run,pick,models,hasOriginal}:{runs:Run[],hasOriginal:
           }
         }} aria-label="실행 선택" value={selected?.id??''} onChange={event=>pick(event.target.value)}>
           {!selected && <option value="" disabled>실행을 선택하세요</option>}
-          {runs.map((item,index)=><option key={item.id} value={item.id}>{index+1}. [{states[item.status][0]}] {hasOriginal(item)?item.prompt.slice(0,60):'실행 '+item.id}</option>)}
+          {runs.map((item,index)=><option key={item.id} value={item.id}>{index+1}. [{states[displayStatus(item.status)][0]}] {hasOriginal(item)?item.prompt.slice(0,60):'실행 '+item.id}</option>)}
         </select>
         {selected && <RunDetails key={selected.id} run={selected} Badge={Badge}/>}
       </> : (tab===2 || tab===3) && visible.length ? visible.map(item=>{
@@ -53,7 +59,11 @@ export function Flow({runs,run,pick,models,hasOriginal}:{runs:Run[],hasOriginal:
           {hasOriginal(item)?item.prompt:'실행 '+item.id}
         </button>
       })
-      : <div className="empty"><Icon/><h3>{tabs[tab]}</h3>{empty[tab]}</div>}
+      : <div className="empty"><Icon/><h3>{tabs[tab]}</h3>{empty[tab]}
+          {tab===1 && <p className="legend">상태 안내 · 사용자 결정이 필요할 때
+            <Badge status="waitingForResponse"/>
+          </p>}
+        </div>}
     </section>
   </aside>
 }
