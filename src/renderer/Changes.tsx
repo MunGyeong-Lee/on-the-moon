@@ -54,6 +54,17 @@ export function Changes({project,runId}:{project:string;runId:string}) {
     return ()=>{current=false}
   },[project,runId,attempt])
 
+  async function edit() {
+    setBusy(true)
+    setError('')
+    setResult('')
+    try {
+      await window.moon.orchestration.edit(project, runId)
+      setResult('편집을 마쳤습니다. 실행 목록에서 새 하위 작업을 선택해 변경을 검토하세요.')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '편집 요청에 실패했습니다.')
+    } finally { setBusy(false) }
+  }
   async function finish() {
     if(!review || !action || busy) return
     setBusy(true)
@@ -79,6 +90,7 @@ export function Changes({project,runId}:{project:string;runId:string}) {
         setAction(undefined)
         setAttempt(n=>n+1)
       }}>다시 조회</button>}
+    {review===null && !result && <button disabled={busy} onClick={edit}>원본 요청으로 격리 편집</button>}
     {review===null && <p role="status">{result || '변경된 파일이 없습니다.'}</p>}
     {review && <>
       {review.conflicts.map(({path,lineOverlap,runId},index)=>

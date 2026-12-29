@@ -22,6 +22,7 @@ export interface ChangeReview {
 
 export interface Moon {
   orchestration: {
+    edit(project:string, rootId:string): Promise<void>
     limit(): Promise<number>
     setLimit(value: number): Promise<void>
     /** Rejects for unknown tasks. A valid review may contain no changes. */

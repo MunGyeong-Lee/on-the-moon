@@ -74,6 +74,12 @@ try {
 test -z "$OPENAI_API_KEY$ANTHROPIC_API_KEY$GEMINI_API_KEY" || exit 11
 if [ "$*" = "--version" ]; then test "$HOME" = /private/var/empty || exit 12; fi
 if echo forbidden > "$0.forbidden"; then exit 13; fi
+case "$*" in
+  *workspace-write*)
+    test -f .git || exit 14
+    /bin/cat > reviewed.txt || exit 15
+    exit 0 ;;
+esac
 {
   printf '%s\\0' '${token}' '${command}' "$*"
   if [ "$*" != "--version" ]; then /bin/cat; fi
@@ -1222,6 +1228,87 @@ if echo forbidden > "$0.forbidden"; then exit 13; fi
   try {
     assert.deepEqual(legacyRow(legacyDb),beforeLegacy)
   } finally { legacyDb.close() }
+  { // A desktop confirmation resumes the existing child. Its changes outlive Electron.
+  await app.evaluate(({dialog},path)=>{
+    dialog.showOpenDialog = async () => ({canceled:false,filePaths:[path]})
+    globalThis.editDialogs = []
+    dialog.showMessageBox = async (_win,options) => {
+      globalThis.editDialogs.push(options.detail)
+      return {response: globalThis.editDialogs.length === 1 ? 0 : 1}
+    }
+  },changedFolder)
+  const projectName = '내 프로젝트'
+  assert.equal(await budgetPage.evaluate(name=>window.moon.workspace.choose(name),projectName),changedFolder)
+  const edit = () => budgetPage.evaluate(([name,id])=>window.moon.orchestration.edit(name,id),[projectName,held])
+  await assert.rejects(edit(),/취소/)
+  const preset = value => budgetPage.evaluate(async ([name,value]) => {
+    const policy = await window.moon.decisions.settings(name)
+    policy.presets.openai=value
+    return window.moon.decisions.saveSettings(name,policy)
+  },[projectName,value])
+  await assert.rejects(preset('acceptEdits'))
+  await preset('approveForMe')
+  const actions = await Promise.allSettled([edit(),edit()])
+  assert.equal(actions.filter(r=>r.status==='fulfilled').length,1,JSON.stringify(actions))
+  const dialogs = await app.evaluate(()=>globalThis.editDialogs)
+  assert.equal(dialogs.length,2)
+  const children = (await budgetPage.evaluate(()=>window.moon.listRuns())).filter(r=>r.messageId===held && r.id!==held)
+  assert.deepEqual(children.map(r=>r.status).sort(),['completed','failed'])
+  const child = children.find(r=>r.status==='completed')
+  assert.ok(dialogs[1].includes(child.id))
+  await preset('fullAccess')
+  await edit()
+  assert.equal(await app.evaluate(()=>globalThis.editDialogs.length),2)
+  const extra = (await budgetPage.evaluate(()=>window.moon.listRuns())).find(r=>r.messageId===held && r.id!==child.id && r.status==='completed')
+  assert.ok(extra)
+  const discardArgs = [projectName,extra.id]
+  const second = await budgetPage.evaluate(args=>window.moon.orchestration.review(...args),discardArgs)
+  await budgetPage.evaluate(args=>window.moon.orchestration.finish(...args),[...discardArgs,second.revision,'discard'])
+  const target = join(changedFolder,'reviewed.txt')
+  assert.equal(existsSync(target),false)
+  await app.close()
+  const reopened = await open(budgetDir)
+  const reviewArgs = [projectName,child.id]
+  const pendingReview = await reopened.evaluate(args=>window.moon.orchestration.review(...args),reviewArgs)
+  assert.equal(pendingReview.changes.length,1)
+  assert.match(pendingReview.changes[0].diff,/한도 해제 후 단일 재개/)
+  assert.equal(existsSync(target),false)
+  const applyEdit = () => reopened.evaluate(args=>window.moon.orchestration.finish(...args),[...reviewArgs,pendingReview.revision,'apply'])
+  await assert.rejects(applyEdit(),/충돌/)
+  assert.equal(await readFile(baseFile,'utf8'),'pending-0')
+  assert.equal(existsSync(target),false)
+  await writeFile(baseFile,'before')
+  await applyEdit()
+  assert.equal(await readFile(target,'utf8'),'한도 해제 후 단일 재개')
+  assert.equal(await readFile(join(changedFolder,'unrelated'),'utf8'),'keep')
+  // Interrupt a real sandboxed process after a write and before it returns.
+  await writeFile(join(dir,'codex'), `#!/bin/bash
+/bin/cat > interrupted.txt
+/bin/sleep 60
+`, {mode:0o700})
+  const inFlight = reopened.evaluate(args=>window.moon.orchestration.edit(...args),[projectName,held]).catch(()=>{})
+  const inspection = new DatabaseSync(join(budgetDir,'moon.sqlite'),{readOnly:true})
+  let interrupted
+  try {
+    for(let attempt=0;attempt<120;attempt++) {
+      interrupted=inspection.prepare('SELECT path,runId FROM pending_reviews').get()
+      if(interrupted && existsSync(join(interrupted.path,'interrupted.txt'))) break
+      await delay(50)
+    }
+    assert.ok(interrupted && existsSync(join(interrupted.path,'interrupted.txt')))
+    await app.close()
+    await inFlight
+    const call=inspection.prepare('SELECT * FROM call_usage WHERE run_id=?').all(interrupted.runId)
+    assert.equal(call.length,1)
+    assert.equal(call[0].tokens,null)
+    assert.equal(JSON.parse(inspection.prepare('SELECT snapshot FROM runs WHERE id=?').get(interrupted.runId).snapshot).status,'failed')
+    const restoredPage=await open(budgetDir)
+    const review=await restoredPage.evaluate(args=>window.moon.orchestration.review(...args),[projectName,interrupted.runId])
+    assert.equal(review.changes[0].path,'interrupted.txt')
+    assert.equal(inspection.prepare('SELECT count(*) AS n FROM pending_reviews').get().n,1)
+    assert.equal(existsSync(join(changedFolder,'interrupted.txt')),false)
+  } finally { inspection.close() }
+  }
   assert.deepEqual(errors, [])
   console.log('Electron smoke passed')
 } finally {
