@@ -15,6 +15,12 @@ export function openStorage(directory: string, readOnly = false) {
     db.exec('PRAGMA foreign_keys=ON')
     if (!readOnly) {
       db.exec('PRAGMA journal_mode=WAL')
+      db.exec(`CREATE TABLE IF NOT EXISTS worker_inbox (
+        id INTEGER PRIMARY KEY, project TEXT NOT NULL, sessionId TEXT NOT NULL,
+        messageId TEXT NOT NULL, worker TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK(kind IN ('completed','decision','error')),
+        text TEXT NOT NULL, processed INTEGER NOT NULL DEFAULT 0 CHECK(processed IN (0,1))
+      )`)
       db.exec('CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
     }
     return db
