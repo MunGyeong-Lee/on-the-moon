@@ -1,37 +1,71 @@
 import { app, BrowserWindow, dialog, session } from 'electron'
 import { join } from 'node:path'
-
-import { createHandle, registerStorage } from './common/ipc'
 import { createAppState, openStorage } from './infrastructure/database/storage'
+import { createHandle, registerStorage } from './common/ipc'
+import { createProjectRepository } from './modules/project/repository/projectRepository'
+import { createProjects } from './modules/project/service/projectService'
+import { createConversationRepository } from './modules/conversation/repository/conversationRepository'
+import { createSessions } from './modules/conversation/service/conversationService'
+import { registerConversationController } from './modules/conversation/controller/conversationController'
+import { createAgentRepository } from './modules/agent/repository/agentRepository'
+import { createAgents } from './modules/agent/service/agentService'
+import { registerAgentController } from './modules/agent/controller/agentController'
+import { createModelRepository } from './modules/model/repository/modelRepository'
+import { createProviders } from './modules/model/service/modelService'
+import { registerModelController } from './modules/model/controller/modelController'
+import { createExecutionRepository } from './modules/execution/repository/executionRepository'
+import { createRuns } from './modules/execution/service/executionService'
+import { registerExecutionController } from './modules/execution/controller/executionController'
 
-async function openWindow() {
-  const db = openStorage(app.getPath('userData'))
-  app.once('will-quit', () => db.close())
-  const window = new BrowserWindow({
-    width: 1440, height: 920, minWidth: 1080, minHeight: 680,
-    backgroundColor: '#141522', show: false,
-    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false }
+app.setName('On The Moon')
+if (!app.requestSingleInstanceLock()) app.quit()
+else {
+  app.on('window-all-closed', () => app.quit())
+  app.whenReady().then(async () => {
+    const db = openStorage(app.getPath('userData'))
+    const projects = createProjects(createProjectRepository(db))
+    const sessions = createSessions(createConversationRepository(db), projects)
+    // Resolve the queue lazily because execution also needs the model service.
+    function ensureIdle(id: string): void {
+      runs.ensureIdle(id)
+    }
+    const providers = createProviders(createModelRepository(db), ensureIdle)
+    const agents = createAgents(createAgentRepository(db), projects, providers.list)
+    const win = new BrowserWindow({
+      width: 1440, height: 920, minWidth: 1080, minHeight: 680,
+      backgroundColor: '#141522', show: false,
+      webPreferences: {
+        preload: join(__dirname, '../preload/index.js'),
+        sandbox: true, contextIsolation: true, nodeIntegration: false
+      }
+    })
+    app.on('second-instance', () => {
+      if (win.isMinimized()) win.restore()
+      win.show()
+    })
+    session.defaultSession.setPermissionRequestHandler((_web, _permission, cb) => cb(false))
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    win.webContents.on('will-navigate', event => event.preventDefault())
+    const changed = () => {
+      if (!win.isDestroyed()) win.webContents.send('moon:changed')
+    }
+    const runs = createRuns(createExecutionRepository(db), providers, changed, sessions, agents)
+    app.once('before-quit', () => {
+      runs.close()
+      db.close()
+    })
+    const handle = createHandle(win)
+    registerStorage(handle, createAppState(db))
+    registerConversationController(handle, sessions, changed)
+    registerAgentController(handle, agents, changed)
+    registerModelController(handle, providers, changed)
+    registerExecutionController(handle, runs)
+    win.once('ready-to-show', () => win.show())
+    if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) {
+      await win.loadURL(process.env.ELECTRON_RENDERER_URL)
+    } else await win.loadFile(join(__dirname, '../renderer/index.html'))
+  }).catch(() => {
+    dialog.showErrorBox('On The Moon 시작 오류', '앱을 시작하지 못했습니다. 로컬 저장소와 설치 상태를 확인하세요.')
+    app.exit(1)
   })
-  registerStorage(createHandle(window), createAppState(db))
-  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  window.webContents.on('will-navigate', event => event.preventDefault())
-
-  if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) {
-    await window.loadURL(process.env.ELECTRON_RENDERER_URL)
-  } else {
-    await window.loadFile(join(__dirname, '../renderer/index.html'))
-  }
-  if (!window.isDestroyed()) window.show()
 }
-
-function showStartupError() {
-  dialog.showErrorBox('On The Moon 시작 오류', '앱을 시작하지 못했습니다. 설치 상태와 데이터 폴더 권한을 확인해 주세요.')
-  app.exit(1)
-}
-
-app.whenReady().then(() => {
-  session.defaultSession.setPermissionRequestHandler((_contents, _permission, respond) => respond(false))
-  return openWindow()
-}).catch(showStartupError)
-
-app.on('window-all-closed', () => app.quit())
