@@ -860,3 +860,36 @@ it('persists revisions in the original queue slot and keeps completed work immut
   expect(reopened.list().find(row=>row.id===a)?.prompt).toBe('A')
   reopened.close()
 })
+
+it('shows legacy shutdowns for review without inferring a provider or replaying cancelled work', async () => {
+  const { queue, run } = setup()
+  const api = queue.start('a', 'old API')
+  const cli = queue.start('b', 'old CLI')
+  const cancelled = queue.start('a', 'cancelled')
+  queue.cancel(cancelled)
+  queue.close()
+  db.exec("UPDATE runs SET snapshot=json_remove(snapshot,'$.resumeState','$.conversationProvider')")
+  db.prepare("UPDATE runs SET snapshot=replace(snapshot,'앱 종료로 중단','이전 세션 종료로 중단') WHERE id=?").run(cli)
+  const snapshots = () => db.prepare('SELECT snapshot FROM runs ORDER BY id').all()
+  const before = snapshots()
+  const models = vi.fn(() => [
+    { id:'a', provider:'openai', mode:'api' }, { id:'b', provider:'anthropic', mode:'cli' }
+  ] satisfies ReturnType<Parameters<typeof createRuns>[1]['list']>)
+  const restored = createRuns(createExecutionRepository(db), { list:models, run }, vi.fn(), sessions, agents)
+  const rows = restored.list('home','A')
+  expect(rows.find(row => row.id === cancelled)?.resumeState).toBeUndefined()
+  for (const id of [api, cli]) {
+    const row = rows.find(item => item.id === id)
+    expect(row?.resumeState).toBe('review')
+    expect(row?.conversationProvider).toBeUndefined()
+    expect(await restored.inspectResume(id,'home','A')).toMatchObject({
+      state:'review', lastStep:expect.stringContaining('이전 버전')
+    })
+    expect(() => restored.resume(id,'home','A')).toThrow(/보류/)
+    await expect(restored.inspectResume(id,'two','A')).rejects.toThrow()
+  }
+  expect(models).not.toHaveBeenCalled()
+  expect(run).not.toHaveBeenCalled()
+  restored.close()
+  expect(snapshots()).toEqual(before)
+})
