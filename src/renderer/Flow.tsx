@@ -1,0 +1,59 @@
+import { useRef, useState } from 'react'
+import { CircleCheck, CircleStop, Clock3, GitFork, LoaderCircle, TriangleAlert, MessageCircleQuestion, Bot, ListOrdered, Files } from 'lucide-react'
+import type { Run, Status, Model } from '../shared'
+import { RunDetails } from './RunDetails'
+import { label } from './Models'
+
+export const active=(r:Run)=>r.status==='queued'||r.status==='running'
+const states = {
+  queued:['대기',Clock3],running:['실행 중',LoaderCircle],completed:['완료',CircleCheck],
+  failed:['실패',TriangleAlert],cancelled:['취소됨',CircleStop]
+} as const
+export function Badge({status}:{status:Status}) {
+  const [name,Icon]=states[status]
+  return <span className={'badge '+status}><Icon aria-hidden/>{name}</span>
+}
+const tabs=['작업 흐름','결정사항','에이전트','작업 큐','변경사항']
+const icons=[GitFork,MessageCircleQuestion,Bot,ListOrdered,Files]
+export function Flow({runs,run,pick,models}:{runs:Run[],run?:Run,pick:(id:string)=>void,models:Model[]}) {
+  const [tab,setTab]=useState(0)
+  const focusSelection=useRef(false)
+  const queue=runs.filter(active)
+  const selected=runs.find(item=>item.id===run?.id)
+  const visible=tab===3?queue:runs
+  const effortNames={default:'기본',minimal:'최소',low:'낮음',medium:'중간',high:'높음',xhigh:'매우 높음',max:'최대',ultra:'울트라'}
+  const Icon=icons[tab]
+  const empty=[
+    '요청을 보내면 단계별 진행 상황과 로그가 여기에 표시됩니다.',
+    '이 실행에서는 결정 요청 정보를 제공하지 않습니다.',
+    '실행을 시작하면 사용한 모델을 확인할 수 있습니다.',
+    '이 프로젝트에서 실행 중이거나 대기 중인 요청이 없습니다.',
+    '모델 실행 기록에는 파일 변경 정보가 포함되지 않습니다.'
+  ]
+  return <aside aria-label="프로젝트 작업">
+    <header><Icon/><h2>{tabs[tab]}</h2>{tab===0 && selected && <Badge status={selected.status}/>}</header>
+    <div className="tabs" role="group" aria-label="작업 보기">{icons.map((Item,i)=><button key={i} aria-pressed={tab===i} aria-label={tabs[i]} title={tabs[i]} onClick={()=>setTab(i)}><Item/>{tabs[i]}</button>)}</div>
+    <section className="scroll" aria-label={tabs[tab]}>
+      {tab===0 && runs.length ? <>
+        <select ref={element=>{
+          if(element && focusSelection.current){
+            focusSelection.current=false
+            element.focus()
+          }
+        }} aria-label="실행 선택" value={selected?.id??''} onChange={event=>pick(event.target.value)}>
+          {!selected && <option value="" disabled>실행을 선택하세요</option>}
+          {runs.map((item,index)=><option key={item.id} value={item.id}>{index+1}. [{states[item.status][0]}] {item.prompt.slice(0,60)}</option>)}
+        </select>
+        {selected && <RunDetails key={selected.id} run={selected} Badge={Badge}/>}
+      </> : (tab===2 || tab===3) && visible.length ? visible.map(item=>{
+        const model=models.find(candidate=>candidate.id===item.modelId)
+        return <button className="queue" key={item.id} onClick={()=>{focusSelection.current=true;pick(item.id);setTab(0)}}>
+          <span className="row"><Badge status={item.status}/>{item.role??'역할 미제공'}</span>
+          <small>{item.modelName??(model?label(model):'모델 정보 미제공')} · 추론 {item.effort?effortNames[item.effort]:'미제공'}</small>
+          {item.prompt}
+        </button>
+      })
+      : <div className="empty"><Icon/><h3>{tabs[tab]}</h3>{empty[tab]}</div>}
+    </section>
+  </aside>
+}
