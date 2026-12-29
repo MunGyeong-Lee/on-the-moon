@@ -28,7 +28,8 @@ async function open(userData = dir) {
 }
 try {
   // Keep the first call running until the UI has shown two distinct timer readings.
-  await writeFile(join(dir, 'codex'), `#!/bin/bash
+  const calls = command => readFile(join(dir, command + '.calls'), 'utf8')
+  for (const command of ['codex', 'claude', 'gemini']) await writeFile(join(dir, command), `#!/bin/bash
 echo "$*" >> "$0.calls"
 if [ "$*" = "--version" ]; then echo mock-version; exit 0; fi
 cat > "$0.stdin"
@@ -40,7 +41,14 @@ if [ -f "$0.hold" ]; then
 else
   sleep 0.6
 fi
-echo mock-response
+case "$0" in
+  */claude) printf 'Claude mock' ;;
+  */codex) case "$*" in
+    *gpt-5.4*) echo second-response ;;
+    *) echo mock-response ;;
+  esac ;;
+  *) echo mock-response ;;
+esac
 `, { mode: 0o700 })
   const page = await open()
   const readLimit = view => view.evaluate(() => window.moon.orchestration.limit())
@@ -128,39 +136,24 @@ echo mock-response
   assert.equal(run.steps[2].dependsOn[0], run.steps[1].id)
   assert.ok(run.steps.every(s => s.status === 'completed' && s.logs.length && s.endedAt >= s.startedAt))
   await page.getByText('mock-response', { exact: true }).first().waitFor({ timeout: 5000 })
-  await app.evaluate(() => {
-    globalThis.smokeMethods = []
-    globalThis.fetch = async (url, options) => {
-      globalThis.smokeMethods.push(options.method)
-      if (options.method === 'GET' && String(url) === 'https://api.openai.com/v1/models/gpt-5.4')
-        return {ok:true,json:async()=>({id:'gpt-5.4'})}
-
-      const request = JSON.parse(options.body)
-      if (!String(url).startsWith('https://api.openai.com/') || request.reasoning_effort !== 'high' ||
-          request.model !== 'gpt-5.4' || Object.hasOwn(request, 'temperature') || request.max_completion_tokens !== 222 ||
-          !request.messages[0].content.includes('mock-response') || options.headers.Authorization !== 'Bearer test-only-key')
-        throw new Error('Unexpected mock request')
-      return {ok:true,json:async()=>({choices:[{message:{content:'second-response'}}],usage:{total_tokens:0}})}
-    }
-  })
+  const beforeCheck = await calls('codex')
   await page.getByRole('button',{name:/모델 설정/}).first().click()
   const dialog=page.getByRole('dialog')
   await dialog.getByText('모델 추가').click()
   await dialog.getByLabel('모델 ID').fill('gpt-5.4')
-  await dialog.locator('[name=key]').fill('test-only-key')
-  assert.ok(await dialog.getByLabel('Temperature', { exact: true }).isDisabled())
-  await dialog.locator('[name=tokens]').fill('222')
+  assert.equal(await dialog.locator('[name=key],input[type=password],[name=temp],[name=tokens]').count(),0)
+  assert.deepEqual(await dialog.getByLabel('공급자').locator('option').allTextContents(), ['Codex','Claude Code','Gemini CLI'])
   const timeout = dialog.locator('[name=timeoutSeconds]')
   assert.equal(await timeout.inputValue(), '120')
   await timeout.fill('37')
   await dialog.getByText('저장 및 적용').click()
   await dialog.getByText(/저장한 모델/).waitFor()
-  await dialog.getByText(/API에서 모델 정보를 조회합니다/).waitFor()
+  await dialog.getByText(/CLI 버전만 확인/).waitFor()
   await dialog.getByRole('button',{name:'기본 연결 점검'}).click()
-  await dialog.getByRole('status').filter({hasText:'모델 정보를 조회했습니다'}).waitFor()
+  await dialog.getByRole('status').filter({hasText:'버전'}).waitFor()
   await dialog.getByText('실제 응답 테스트').click()
-  await dialog.getByRole('alert').filter({hasText:'API 비용'}).waitFor()
-  assert.deepEqual(await app.evaluate(() => globalThis.smokeMethods), ['GET'])
+  await dialog.getByRole('alert').filter({hasText:'CLI 구독 사용량'}).waitFor()
+  assert.equal(await calls('codex'), beforeCheck + '--version\n')
   await dialog.getByText('취소',{exact:true}).click()
   await dialog.getByLabel('닫기').click()
   const next=await page.evaluate(async()=> (await window.moon.listModels()).find(m=>m.model==='gpt-5.4'))
@@ -169,7 +162,7 @@ echo mock-response
   await assert.rejects(page.evaluate(id => window.moon.setAgentDefault(123, id), next.id))
   assert.deepEqual(await page.evaluate(() => window.moon.agentDefaults()), {대화:model.id})
   await page.getByLabel('실행 모델',{exact:true}).selectOption(model.id)
-  assert.ok(next.hasKey && !JSON.stringify(next).includes('test-only-key'))
+  assert.equal(next.mode,'cli')
   await page.getByText('에이전트 설정',{exact:true}).click()
   await dialog.getByLabel('역할 이름').fill('검수')
   await dialog.getByLabel('역할 모델').selectOption(next.id)
@@ -194,7 +187,11 @@ echo mock-response
   await page.getByLabel('요청',{exact:true}).fill('다음 요청')
   await page.getByLabel('보내기').click()
   await page.locator('main .answer').filter({hasText:'second-response'}).waitFor()
-  await page.locator('footer').getByText(/0 토큰/).waitFor()
+  await page.locator('footer').getByText('토큰 미제공').waitFor()
+  const roleArgs = (await calls('codex')).trimEnd().split('\n').at(-1)
+  assert.match(roleArgs,/gpt-5\.4/)
+  assert.match(roleArgs,/model_reasoning_effort="high"/)
+  assert.match(await readFile(join(dir,'codex.stdin'),'utf8'),/mock-response/)
   await page.locator('aside summary').filter({hasText:'모델 호출'}).first().click()
   await page.locator('aside pre:visible').filter({hasText:'mock-test → gpt-5.4'}).waitFor()
   await page.getByRole('button',{name:'에이전트',exact:true}).click()
@@ -285,8 +282,8 @@ echo mock-response
     assert.equal(row.project, original.project)
     assert.equal(row.model_id, original.modelId)
     assert.equal(row.provider, original.provider)
-    assert.equal(row.mode, original.id === id ? 'cli' : 'api')
-    assert.equal(row.tokens, row.mode === 'cli' ? null : 0)
+    assert.equal(row.mode,'cli')
+    assert.equal(row.tokens,null)
     assert.equal(row.estimated_cost_usd, null)
     assert.equal(row.subscription_units, null)
     assert.ok(!JSON.stringify(row).includes('test-only-key'))
@@ -311,7 +308,7 @@ echo mock-response
       assert.equal(message.project, original.project)
     }
     const row=db.prepare('SELECT secret FROM models WHERE id=?').get(next.id)
-    assert.ok(row.secret.length>0 && !Buffer.from(row.secret).includes('test-only-key'))
+    assert.equal(row.secret,null)
     assert.equal(db.prepare("SELECT count(*) AS n FROM runs WHERE snapshot LIKE '%test-only-key%'").get().n,0)
   } finally { db.close() }
   // Synthetic usage fixture for fields not returned by the CLI or current model catalog.
@@ -449,40 +446,31 @@ echo mock-response
   const sibling = await sendAndCheck('세션 선택 확인', queuedModel.id)
   assert.notEqual(sibling, 'home')
   assert.deepEqual(await again.evaluate(() => window.moon.agentDefaults()), {대화:model.id})
-  assert.doesNotMatch(await readFile(join(dir, 'codex.calls'), 'utf8'), /model_reasoning_effort/)
+  assert.equal((await calls('codex')).split('\n').filter(line=>line.includes('model_reasoning_effort')).length,1)
   await again.evaluate(m => window.moon.saveModel({...m,model:'after-completion',timeoutSeconds:1}),queuedModel)
   await writeFile(join(dir, 'codex.hold'), '')
   await assert.rejects(again.evaluate(id => window.moon.testModel(id,true), queuedModel.id), /시간이 초과/)
   await rm(join(dir, 'codex.hold'))
   await again.evaluate(id => window.moon.removeModel(id),queuedModel.id)
-  await again.getByRole('alert').filter({hasText:/연결이 삭제.*다시 선택/}).waitFor()
+  await again.getByRole('alert').filter({hasText:/CLI 모델로 다시 선택/}).waitFor()
+  assert.equal(await picker.inputValue(),queuedModel.id)
+  assert.ok(await again.getByLabel('보내기').isDisabled())
   await assert.rejects(again.evaluate(id => window.moon.startRun(id,'삭제된 선택'),queuedModel.id), /다시 선택/)
   await again.locator('.sidebar').getByText('테스트 요청',{exact:true}).click()
   assert.equal(await sendAndCheck('다른 연결 유지', model.id), 'home')
 
-  const installMock = () => app.evaluate(() => {
-    globalThis.smokeBodies = []
-    globalThis.fetch = async (_, {body, signal}) => {
-      globalThis.smokeBodies.push(JSON.parse(body))
-      if (globalThis.smokeTimeout) return new Promise((_, reject) => {
-        signal.addEventListener('abort', () => reject(signal.reason), {once:true})
-      })
-      return {ok:true,json:async()=>({choices:[{message:{content:'OK'}}],content:[{type:'text',text:'Claude mock'}]})}
-    }
-  })
-  await installMock()
   for (const name of ['unknown-model-id', 'custom-alias']) {
-    await again.evaluate(([m,name]) => window.moon.saveModel({...m,model:name,timeoutSeconds:1}),[next,name])
+    await again.evaluate(([m,name]) => window.moon.saveModel({...m,provider:'gemini',model:name,timeoutSeconds:1}),[next,name])
     await again.evaluate(id => window.moon.testModel(id,true),next.id)
   }
-  const bodies = await app.evaluate(() => globalThis.smokeBodies)
-  assert.deepEqual(bodies.map(body => body.model), ['unknown-model-id', 'custom-alias'])
-  assert.ok(bodies.every(body => !Object.hasOwn(body,'reasoning_effort')))
+  const geminiArgs = await calls('gemini')
+  assert.deepEqual(geminiArgs.trimEnd().split('\n').map(line=>line.match(/-m (\S+)/)?.[1]), ['unknown-model-id','custom-alias'])
+  assert.doesNotMatch(geminiArgs,/effort/)
   const rejected = await again.evaluate(() => window.moon.startRun('', '미지원 강도', 'home', '검수'))
   const failedRun = await waitForRun(run => run.id === rejected, 'failed')
   const failureLogs = failedRun.steps.flatMap(step => step.logs)
   assert.ok(failureLogs.some(line => /추론 강도.*기본값/.test(line)))
-  assert.equal(await app.evaluate(() => globalThis.smokeBodies.length), 2)
+  assert.equal(await calls('gemini'),geminiArgs)
 
   const other = await again.evaluate(async () =>
     (await window.moon.listSessions()).find(session => session.project === '새 프로젝트'))
@@ -530,13 +518,13 @@ echo mock-response
   await settings.getByText('모델 추가').click()
   await settings.getByLabel('공급자').selectOption('anthropic')
   await settings.getByLabel('모델 ID').fill('claude-mock')
-  await settings.locator('[name=key]').fill('test-only-key')
+
   await settings.getByText('저장 및 적용').click()
   await settings.getByText(/저장한 모델/).waitFor()
   await settings.getByLabel('닫기').click()
   const alternate = await again.evaluate(async () =>
     (await window.moon.listModels()).find(m => m.model === 'claude-mock'))
-  const lastInput = () => app.evaluate(() => globalThis.smokeBodies.at(-1).messages[0].content)
+  const lastInput = () => readFile(join(dir,'claude.stdin'),'utf8')
   assert.equal(await sendAndCheck('자동 B 첫 요청', alternate.id), other.id)
   assert.equal(await lastInput(), '자동 B 첫 요청')
   assert.equal(await sendAndCheck('자동 B 후속', alternate.id), other.id)
@@ -609,8 +597,8 @@ echo mock-response
   }
   const cliCalls = async () => (await readFile(join(dir, 'codex.calls'), 'utf8')).trimEnd().split('\n').length
   const priorCalls = await cliCalls()
-  const apiCalls = () => app.evaluate(() => globalThis.smokeBodies.length)
-  const priorApiCalls = await apiCalls()
+  const claudeCalls = async () => (await calls('claude')).trimEnd().split('\n').length
+  const priorClaudeCalls = await claudeCalls()
   const heldPrompts = ['전환 중 실행 A', '전환 중 대기 A']
   const heldIds = []
   const selectionTestRuns = () => again.evaluate(() => window.moon.listRuns())
@@ -650,7 +638,7 @@ echo mock-response
     assert.deepEqual(selected, {sessionId:'home',project:'내 프로젝트',modelId:alternate.id,
       modelName:alternate.model,provider:'anthropic',createdAt:selected.createdAt})
     await checkHeld()
-    assert.equal(await apiCalls(), priorApiCalls)
+    assert.equal(await claudeCalls(), priorClaudeCalls)
   } finally {
     await rm(join(dir, 'codex.hold'), {force:true})
   }
@@ -671,7 +659,7 @@ echo mock-response
   assert.equal(switched.provider, 'anthropic')
   assert.equal(switched.response, 'Claude mock')
   assert.equal(await cliCalls(), priorCalls + 2)
-  assert.equal(await apiCalls(), priorApiCalls + 1)
+  assert.equal(await claudeCalls(), priorClaudeCalls + 1)
   assert.deepEqual(await homeSelections(), afterChoice)
   const direct = history(await lastInput(), '직접 전환')
   assert.ok(direct.some(turn => turn.user === '테스트 요청' && turn.assistant === run.response))
@@ -680,10 +668,10 @@ echo mock-response
   assert.ok(!direct.some(turn => /세션 선택 확인|기본 A|자동 B|미지원 강도/.test(turn.user)))
   // A connection edit must never relabel past B responses as A.
   await again.evaluate(m => window.moon.saveModel({
-    ...m, provider:'openai', model:'edited-a', apiKey:'test-only-key'
+    ...m, provider:'openai', model:'edited-a'
   }), alternate)
   const replacement = await again.evaluate(() => window.moon.saveModel({
-    provider:'anthropic', mode:'api', model:'replacement-b', apiKey:'test-only-key',
+    provider:'anthropic', mode:'cli', model:'replacement-b',
     temperature:0.5, maxTokens:200
   }))
   function readGrants() {
@@ -728,7 +716,7 @@ echo mock-response
   assert.deepEqual(readGrants(), grants)
   assert.deepEqual(await homeSelections(), afterChoice)
   assert.deepEqual(await listSelections(), selections)
-  await installMock()
+
   const snapshots = await again.evaluate(() => window.moon.listRuns())
   for (const [prompt, provider] of [['기본 A 첫 요청','openai'], ['자동 B 첫 요청','anthropic']]) {
     assert.equal(snapshots.find(record => record.prompt === prompt)?.provider, provider)
@@ -742,7 +730,7 @@ echo mock-response
   assert.deepEqual(history(await lastInput(), '다른 프로젝트 자동 선택'),
     [bTurn, {user:'자동 B 후속', assistant:'Claude mock'}])
   await automatic(other.id, '편집 후 A 확인')
-  assert.deepEqual(history(await lastInput(), '편집 후 A 확인'),
+  assert.deepEqual(history(await cliInput(), '편집 후 A 확인'),
     [firstTurn, {user:'기본 A 후속', assistant:run.response}, {user:'기본 A 복귀', assistant:run.response}])
   for (let i = 0; i < 2; i++) await automatic('home', '동일한 별도 요청', replacement)
   const repeated = new DatabaseSync(join(dir, 'moon.sqlite'), {readOnly:true})
@@ -755,8 +743,9 @@ echo mock-response
   } finally { repeated.close() }
   await again.evaluate(id => window.moon.removeModel(id), replacement.id)
   await again.evaluate(id => window.moon.removeModel(id), alternate.id)
-  await app.evaluate(() => { globalThis.smokeTimeout = true })
+  await writeFile(join(dir,'gemini.hold'),'')
   await assert.rejects(again.evaluate(id => window.moon.testModel(id,true),next.id), /시간이 초과/)
+  await rm(join(dir,'gemini.hold'))
   await again.evaluate(id => window.moon.removeModel(id), next.id)
   await again.evaluate(id => window.moon.removeModel(id), model.id)
   assert.deepEqual(await again.evaluate(() => window.moon.listModels()), [])
@@ -845,17 +834,15 @@ echo mock-response
   }
   await checkRestoredRuns(15)
   const generationCases = [
-    {model:'gpt-4o', temperature:0.2, maxTokens:128},
-    {model:'gpt-4o-mini', temperature:0.7, maxTokens:256}
+    {model:'gpt-4o', timeoutSeconds:12},
+    {model:'gpt-4o-mini', timeoutSeconds:34}
   ]
   await again.getByRole('button',{name:/모델 설정/}).first().click()
   const generationDialog = again.getByRole('dialog')
-  for (const {model, temperature, maxTokens} of generationCases) {
+  for (const {model, timeoutSeconds} of generationCases) {
     await generationDialog.getByText('모델 추가').click()
     await generationDialog.getByLabel('모델 ID').fill(model)
-    await generationDialog.locator('[name=key]').fill('test-only-key')
-    await generationDialog.locator('[name=temp]').fill(String(temperature))
-    await generationDialog.locator('[name=tokens]').fill(String(maxTokens))
+    await generationDialog.locator('[name=timeoutSeconds]').fill(String(timeoutSeconds))
     await generationDialog.getByText('저장 및 적용').click()
     await generationDialog.getByText(/저장한 모델/).waitFor()
   }
@@ -885,35 +872,27 @@ echo mock-response
   for (const text of [missingPrompt, missingAnswer]) {
     assert.equal(await restoredHistory.filter({hasText:text}).count(), 0)
   }
-  await app.evaluate(() => {
-    globalThis.generationBodies = []
-    globalThis.fetch = async (_url, options) => {
-      globalThis.generationBodies.push(JSON.parse(options.body))
-      return {ok:true, json:async()=>({choices:[{message:{content:'mock-response'}}]})}
-    }
-  })
+  const beforeGeneration = await calls('codex')
   const savedGenerationModels = await again.evaluate(() => window.moon.listModels())
   await again.getByRole('button',{name:/모델 설정/}).first().click()
   const restoredSettings = again.getByRole('dialog')
-  for (const {model, temperature, maxTokens} of generationCases) {
+  for (const {model, timeoutSeconds} of generationCases) {
     const target = savedGenerationModels.find(item => item.model === model)
-    await restoredSettings.locator('nav button').filter({hasText:model + 'OpenAI'}).click()
-    assert.equal(await restoredSettings.locator('[name=temp]').inputValue(), String(temperature))
-    const tokens = restoredSettings.locator('[name=tokens]')
-    assert.equal(await tokens.inputValue(), String(maxTokens))
-    await tokens.fill('-1')
+    await restoredSettings.locator('nav button').filter({hasText:model + 'Codex'}).click()
+    const timeoutField = restoredSettings.locator('[name=timeoutSeconds]')
+    assert.equal(await timeoutField.inputValue(), String(timeoutSeconds))
+    await timeoutField.fill('0')
     await restoredSettings.getByText('저장 및 적용').click()
-    assert.ok(await tokens.evaluate(input => input.validity.rangeUnderflow))
-    await assert.rejects(again.evaluate(item => window.moon.saveModel({...item, maxTokens:-1}), target), /생성 설정/)
+    assert.ok(await timeoutField.evaluate(input => input.validity.rangeUnderflow))
+    await assert.rejects(again.evaluate(item => window.moon.saveModel({...item, timeoutSeconds:0}), target), /제한 시간/)
     assert.deepEqual(await again.evaluate(() => window.moon.listModels()), savedGenerationModels)
   }
-  assert.deepEqual(await app.evaluate(() => globalThis.generationBodies), [])
+  assert.equal(await calls('codex'),beforeGeneration)
   for (const {model} of generationCases) {
     await again.evaluate(id => window.moon.testModel(id, true), savedGenerationModels.find(item => item.model === model).id)
   }
-  assert.deepEqual(await app.evaluate(() => globalThis.generationBodies.map(
-    ({model, temperature, max_completion_tokens}) => ({model, temperature, maxTokens:max_completion_tokens})
-  )), generationCases)
+  assert.deepEqual((await calls('codex')).slice(beforeGeneration.length).trimEnd().split('\n')
+    .map(line=>line.match(/-m (\S+)/)?.[1]), generationCases.map(item=>item.model))
   await restoredSettings.getByLabel('닫기').click()
   await again.getByRole('button', {name:'내 프로젝트', exact:true}).click()
   await app.evaluate(({ipcMain, BrowserWindow}, [base, siblingId]) => {
@@ -1104,6 +1083,7 @@ echo mock-response
     fixtureDb.prepare('INSERT INTO call_usage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run('budget-call', '내 프로젝트', 'budget-original', cli.id, 'openai', Date.now(), 10, 'cli', null, null)
   } finally { fixtureDb.close() }
+  const beforeLegacyCalls = await calls('codex')
   const budgetPage = await open(budgetDir)
   assert.deepEqual(await budgetPage.evaluate(() => window.moon.budget.list()), [daily])
   await budgetPage.evaluate(() => {

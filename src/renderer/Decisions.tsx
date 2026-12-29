@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { DecisionRecord, DecisionSettings, Model, PermissionPreset, Provider } from '../shared'
-import { label } from './Models'
+import { label, providers } from './Models'
 
 export type DecisionContext = {
   sessionId:string
@@ -8,7 +8,6 @@ export type DecisionContext = {
   provider?:Provider
   ask:(question:string)=>void
 }
-const agents = {anthropic:'Claude',openai:'Codex',gemini:'Gemini'}
 const presets:Record<Provider,PermissionPreset[]> = {
   anthropic:['ask','acceptEdits','approveForMe','fullAccess'],
   openai:['ask','approveForMe','fullAccess'],
@@ -69,17 +68,18 @@ function Settings({project,models,provider}:{project:string;models:Model[];provi
       <label><input type="checkbox" checked={value.selfDrive} onChange={event=>change({...value,selfDrive:event.target.checked})}/> Self Drive</label>
       <small>OFF에서는 AI가 결정할 때마다 질문합니다. ON에서는 허용 모델 중 요구 난이도를 충족하는 최저 예상 비용 모델을 선택합니다. 능력이나 가격 정보가 부족한 모델은 제외합니다.</small>
       <strong>허용 모델</strong>
+      {allowed.length!==value.allowedModelIds.length && <p role="status">사용할 수 없는 연결이 있습니다. 허용할 CLI 모델을 다시 선택하세요.</p>}
       {models.map(model=><label key={model.id}><input type="checkbox" checked={allowed.includes(model.id)}
         onChange={event=>change({...value,allowedModelIds:event.target.checked?[...allowed,model.id]:allowed.filter(id=>id!==model.id)})}/> {label(model)}</label>)}
       {value.selfDrive && !allowed.length && <p role="status">자동 모델 선택이 중단됩니다. {models.length?'허용 모델을 선택하세요.':'모델 설정에서 모델을 먼저 추가하세요.'}</p>}
       <small>다른 공급자에 대한 대화 전달 권한과 예산 제한은 그대로 유지됩니다.</small>
-      {provider ? <label>{agents[provider]} 실행 권한
+      {provider ? <label>{providers[provider]} 실행 권한
         <select value={value.presets[provider]} onChange={event=>change({...value,presets:{...value.presets,[provider]:event.target.value}})}>
           {presets[provider].map(key=><option key={key} value={key}>{names[key]}</option>)}
         </select>
       </label> : <p>실행 권한을 설정하려면 대화 모델을 선택하세요.</p>}
       {provider && value.presets[provider]==='approveForMe' && <small>심사 결과가 없으면 사용자 승인을 기다립니다.</small>}
-      <small>도구 사용, 파일 작업, 명령 실행에만 적용합니다. 일반 대화와 AI 결정 질문에는 영향을 주지 않습니다.</small>
+      <small>일반 대화와 점검은 읽기 전용입니다. 설치된 CLI 에이전트는 실행 권한과 격리가 보장될 때만 격리 폴더에서 편집할 수 있습니다. 원본 반영은 변경사항 탭에서 별도로 선택하세요.</small>
       <button className="primary" onClick={async()=>{
         setSaving(true)
         try{
