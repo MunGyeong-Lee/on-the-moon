@@ -26,3 +26,12 @@ export type DecisionRecord = {
   status: 'waiting' | 'approved' | 'rejected' | 'automatic'
   title: string; reason: string; modelId?: string; createdAt: number
 }
+
+export type AiRequestBinding = {
+  ownerKey: string
+  project: string
+  prompt: string
+  modelId: string
+  provider: Provider
+  mode?: 'api' | 'cli'
+}

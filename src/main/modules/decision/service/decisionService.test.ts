@@ -177,3 +177,20 @@ it('rolls back both rows on a conflicting approval ID', () => {
   expect(() => store.receive('s', 'pair', '질문', { ...change, action: 'tool' }, 'a')).toThrow()
   expect(store.list('s')).toEqual([])
 })
+
+it('claims only the original approved request once across store instances', () => {
+  const { store, reopen } = decisionFixture()
+  const input = { ownerKey: 'owner', project: 'A', prompt: 'original', modelId: 'a', provider: 'openai' } as const
+  const request = { ...change, action: 'command' } as const
+  store.receive('s', 'q', '변경', request, 'a', input)
+  const claim = (prompt: string = input.prompt) =>
+    reopen().claimContinuation('s', 'q', request, 'a', { ...input, prompt })
+  store.respond('s', 'q', 'approve')
+  expect(() => claim()).toThrow()
+  store.respond('s', 'q:execution', 'approve')
+  expect(() => claim('changed')).toThrow()
+  expect(() => store.claimContinuation('other', 'q', request, 'a', input)).toThrow()
+  expect(() => store.claimContinuation('s', 'q', { ...request, action: 'edit' }, 'a', input)).toThrow()
+  claim()
+  expect(() => claim()).toThrow()
+})

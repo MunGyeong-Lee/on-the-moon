@@ -20,7 +20,7 @@ export function createRuns(
   changed: () => void,
   sessions: Pick<ReturnType<typeof createSessions>, 'get'>,
   agents: Pick<ReturnType<typeof createAgents>, 'resolve'>,
-  decisions: ReturnType<typeof createDecisionService> & Partial<Pick<DecisionStore, 'receive'>> = createDecisionService(),
+  decisions: ReturnType<typeof createDecisionService> & Partial<Pick<DecisionStore, 'receive' | 'claimContinuation' | 'checkContinuation'>> = createDecisionService(),
   metrics?: Pick<ReturnType<typeof createMetrics>, 'record'>
 ) {
   function list(sessionId?: string, expectedProject?: string) {
@@ -33,6 +33,7 @@ export function createRuns(
   }
 
   const pending = new Map<string, Run>()
+  const beforeCall = new WeakMap<Run, () => void>()
   const selections = new WeakMap<Run, Provider>()
   const active = new Map<string | undefined, AbortController>()
   let closed = false
@@ -120,6 +121,7 @@ export function createRuns(
           if (!run.modelId.trim() || !run.prompt.trim()) throw new Error('모델과 요청을 입력하세요.')
         } else if (model) {
           if (metrics && (!model.mode || !run.project)) throw new Error('호출 정보가 없습니다.')
+          beforeCall.get(run)?.()
           const result = await providers.run(run.modelId, prompt, controller.signal, run.effort)
           if (controller.signal.aborted) return
           response = result.text
@@ -160,7 +162,8 @@ export function createRuns(
     id: string, prompt: string, sessionId = 'home',
     agent: Agent | string = { role: '대화', modelId: '', effort: 'default' },
     manualProvider?: Provider,
-    expectedProject?: string
+    expectedProject?: string,
+    validateCall?: () => void
   ): string {
     if (closed) throw new Error('실행 큐가 종료되었습니다.')
     if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('메시지를 입력하세요.')
@@ -170,6 +173,7 @@ export function createRuns(
     const { modelId, role, effort, modelName } = agents.resolve(project, agent, id)
     if (manualProvider !== undefined) currentModel(modelId, manualProvider)
     const run = createRun(modelId, prompt.trim(), { project, sessionId, role, effort, modelName })
+    if (validateCall) beforeCall.set(run, validateCall)
     if (manualProvider) selections.set(run, manualProvider)
     save(run)
     pending.set(run.id, run)
@@ -179,15 +183,43 @@ export function createRuns(
 
   // Main-process AI requests never confer a desktop user's history grant.
   function startAi(id: string, prompt: string, sessionId: string, request: DecisionRequest,
-    expectedProject?: string): DecisionResult & { runId?: string; decisionId?: string } {
+    expectedProject?: string): DecisionResult & { runId?: string; decisionId?: string; ownerKey?: string } {
     if (closed) throw new Error('실행 큐가 종료되었습니다.')
     const { project } = sessions.get(sessionId, expectedProject)
     const result = decisions.evaluate(project, request, id, providers.list())
     const decisionId = randomUUID()
-    decisions.receive?.(sessionId, decisionId, 'AI 작업 · ' + id, request, id)
-    if (result.decision !== 'ready' || result.permission !== 'allowed' || !result.modelId) return { ...result, ...(decisions.receive && { decisionId }) }
+    const target = providers.list().find(model => model.id === (result.modelId ?? id))
+    const ownerKey = randomUUID()
+    const binding = target && { ownerKey, project, prompt, modelId: target.id, provider: target.provider, mode: target.mode }
+    decisions.receive?.(sessionId, decisionId, 'AI 작업 · ' + id, request, id, binding)
+    if (result.decision !== 'ready' || result.permission !== 'allowed' || !result.modelId) {
+      const resumable = binding && decisions.claimContinuation && result.decision !== 'configure'
+      return { ...result, ...(decisions.receive && { decisionId }), ...(resumable && { ownerKey }) }
+    }
     const runId = start(result.modelId, prompt, sessionId, undefined, undefined, project)
     return { ...result, runId, ...(decisions.receive && { decisionId }) }
+  }
+
+  // Only an explicit retry by the main-process caller can consume an approval.
+  function resumeAi(decisionId: string, ownerKey: string, id: string, prompt: string, sessionId: string,
+    original: DecisionRequest, project: string) {
+    if (closed) throw new Error('실행 큐가 종료되었습니다.')
+    if (!decisions.claimContinuation || !decisions.checkContinuation || !prompt.trim())
+      throw new Error('이어갈 수 없는 요청입니다.')
+    validateSelectionSession(sessionId, project)
+    const request = structuredClone(original)
+    const result = decisions.evaluate(project, request, id, providers.list())
+    const target = currentModel(result.modelId ?? id)
+    const binding = { ownerKey, project, prompt, modelId: target.id, provider: target.provider, mode: target.mode }
+    const check = decisions.checkContinuation
+    decisions.claimContinuation(sessionId, decisionId, request, id, binding)
+    const runId = start(binding.modelId, prompt, sessionId, undefined, undefined, project, () => {
+      validateSelectionSession(sessionId, project)
+      if (currentModel(binding.modelId, binding.provider).mode !== binding.mode)
+        throw new Error('실행 모델의 연결 방식이 변경되었습니다.')
+      check(sessionId, decisionId, request, id, binding)
+    })
+    return { decisionId, runId }
   }
 
   function cancel(id: string) {
@@ -208,5 +240,5 @@ export function createRuns(
       throw new Error('대기 또는 실행 중인 모델은 작업 종료 후 변경하세요.')
   }
 
-  return { list, recordSelection, listSelections, start, startAi, cancel, close, ensureIdle }
+  return { list, recordSelection, listSelections, start, startAi, resumeAi, cancel, close, ensureIdle }
 }
