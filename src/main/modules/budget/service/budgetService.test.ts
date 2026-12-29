@@ -8,7 +8,7 @@ import { createMetricsRepository } from '../../metrics/repository/metricsReposit
 import { createMetrics } from '../../metrics/service/metricsService'
 import { createBudget } from './budgetService'
 
-const now = new Date(2026, 1, 2, 12).getTime()
+const now = Date.UTC(2026, 1, 2, 12)
 const api = { project: 'p', runId: 'r', createdAt: now, modelId: 'm', provider: 'openai',
   mode: 'api', tokens: 100, estimatedCostUsd: 100, callId: 'a' } as const
 const limit = { project: null, period: 'day', unit: 'tokens', amount: 100, enabled: true } as const
@@ -63,10 +63,10 @@ it('defaults off and preserves settings on invalid updates', () => {
   expect(b.changed.mock.calls.map(([alert]) => alert.threshold)).toEqual([55])
 })
 
-it('isolates local periods, projects and runs', () => {
+it('isolates UTC periods, projects and runs', () => {
   const b = setup()
   b.record({ ...api, project: 'q', createdAt: now - 86400000 })
-  b.record({ ...api, callId: 'b', runId: 'other', createdAt: new Date(2026, 0, 31).getTime() })
+  b.record({ ...api, callId: 'b', runId: 'other', createdAt: Date.UTC(2026, 0, 31) })
   b.save(limit)
   b.save({ ...limit, period: 'month', project: 'p' })
   b.save({ ...limit, period: 'task' })
@@ -74,6 +74,25 @@ it('isolates local periods, projects and runs', () => {
   b.save({ ...limit, period: 'month' })
   expect(b.check()).toBe('limit')
 })
+
+it.each(['2026-02-02', '2026-03-01', '2027-01-01'])(
+  'renews UTC budgets at 09:00 KST on %s and preserves task usage',
+  day => {
+    const b = setup()
+    const before = Date.parse(day + 'T08:59:59+09:00')
+    const boundary = Date.parse(day + 'T09:00:00+09:00')
+    b.save(limit)
+    b.save({ ...limit, period: 'month', project: 'p' })
+    b.save({ ...limit, period: 'task', runId: 'r', project: 'p' })
+    b.record({ ...api, createdAt: before })
+    b.record({ ...api, createdAt: boundary, callId: 'b', tokens: 1 })
+    const usage = (at: number) => Object.fromEntries(
+      b.summary('p', 'r', at).map(row => [row.limit.period, row.used])
+    )
+    expect(usage(before)).toEqual({ day: 100, month: 100, task: 100 })
+    expect(usage(boundary)).toEqual({ day: 1, month: day.endsWith('-01') ? 1 : 101, task: 101 })
+  }
+)
 
 it('keeps subscription charges separate and keeps unknown usage blocked after inspection', () => {
   const b = setup()

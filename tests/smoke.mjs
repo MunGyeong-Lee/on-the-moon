@@ -686,13 +686,29 @@ echo mock-response
     await again.locator('footer').getByText(total + ' 토큰', {exact:true}).waitFor()
     assert.equal(await again.locator('main header strong').textContent(), sharedPrompt)
     await again.locator('nav').getByRole('button', {name:sharedPrompt, exact:true}).waitFor()
-    const taskUsage = await again.evaluate(async project => {
-      const budget = window.moon.budget
-      await budget.save({project, period:'task', runId:'original', unit:'tokens', amount:10, enabled:true})
-      return (await budget.summary(project,'original')).find(row => row.limit.runId === 'original')
-    }, project)
-    assert.equal(taskUsage.used, 10)
-    assert.equal(taskUsage.reason, 'limit')
+    if (total === 15) {
+      const taskUsage = await again.evaluate(async project => {
+        const budget = window.moon.budget
+        await budget.save({project, period:'task', runId:'original', unit:'tokens', amount:10, enabled:true})
+        return (await budget.summary(project,'original')).find(row => row.limit.runId === 'original')
+      }, project)
+      assert.equal(taskUsage.used, 10)
+      assert.equal(taskUsage.reason, 'limit')
+    } else {
+      const rows = await again.evaluate(async project => {
+        const budget = window.moon.budget
+        await budget.save({project, period:'task', runId:'retry', unit:'tokens', amount:10000, enabled:true})
+        return Promise.all(['original','child','retry','resume','independent'].map(async id =>
+          (await budget.summary(project,id)).filter(row => row.limit.period === 'task')))
+      }, project)
+      for (const group of rows.slice(0,4)) {
+        assert.equal(group.length, 1)
+        assert.equal(group[0].limit.runId, 'original')
+        assert.equal(group[0].used, 6000)
+        assert.equal(group[0].limit.amount - group[0].used, 4000)
+      }
+      assert.deepEqual(rows.at(-1), [])
+    }
     const articles = again.locator('main article')
     assert.equal(await articles.count(), 2)
     assert.deepEqual(await articles.locator('.prompt').allTextContents(), [sharedPrompt, sharedPrompt])
@@ -739,6 +755,8 @@ echo mock-response
   try {
     missingDb.prepare('INSERT INTO messages(messageId,sessionId,project,prompt,response) VALUES(?,?,?,?,?)')
       .run('missing-original', sessionId, project, missingPrompt, missingAnswer)
+    missingDb.prepare('INSERT INTO call_usage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('extra-retry', project, 'retry', model.id, 'openai', Date.now(), 5990, 'api', null, null)
     const insert = missingDb.prepare('INSERT INTO runs(id,snapshot) VALUES(?,?)')
     for (const id of missingIds) {
       const tokens = runIds.push(id)
@@ -1011,6 +1029,7 @@ echo mock-response
   const held = await budgetPage.evaluate(id=>window.moon.startRun(id,'한도 해제 후 단일 재개'),cli.id)
   await budgetPage.getByRole('button',{name:'예산 설정'}).click()
   const modal = budgetPage.getByRole('dialog',{name:'예산 설정'})
+  await modal.getByText(/UTC/).first().waitFor({timeout:5000})
   await modal.getByLabel('적용 범위').selectOption('app')
   await modal.getByLabel('기간').selectOption('day')
   const tokenLimit = modal.getByRole('form',{name:'토큰',exact:true})

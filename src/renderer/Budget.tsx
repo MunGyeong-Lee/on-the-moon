@@ -91,6 +91,7 @@ function BudgetDialog({project,run,alert,close}: Props & {alert?:BudgetAlert; cl
 
   return <dialog ref={dialog} aria-label="예산 설정" onCancel={close} style={{padding:24,maxHeight:'85vh',overflow:'auto'}}>
     <div className="row"><strong>예산 설정</strong><button className="push" onClick={close}>닫기</button></div>
+    <p>일별 예산은 매일, 월별 예산은 매월 1일 UTC 00:00(한국 시간 09:00)에 갱신됩니다.</p>
     <p>한도는 기본적으로 꺼져 있습니다. Self Drive에도 적용되며 알림 기준과 관계없이 100%에 도달하면 다음 호출을 차단합니다.</p>
     {alert && <p role="alert">{describe(alert)}</p>}
     <div className="row">
@@ -131,7 +132,7 @@ function BudgetDialog({project,run,alert,close}: Props & {alert?:BudgetAlert; cl
     })}
     {run && <section>
       <strong>선택한 작업 · {run.messageId && run.messageId!==run.id ? run.id : run.prompt.slice(0,60)}</strong>
-      <p>활성 한도에 필요한 사용량이 미상이면 일시정지합니다. 사용량을 확인한 뒤 재개하세요. 예산 검사를 통과해야 실행됩니다.</p>
+      <p>활성 한도에 필요한 사용량이 미상이면 일시정지합니다. 사용량을 보정하거나 해당 한도를 끈 뒤 직접 재개하세요. 재개할 때 적용되는 모든 한도를 다시 검사합니다.</p>
       {run.status==='queued' && run.steps.some(step=>step.logs.some(log=>log.includes('일시정지')||log.includes('사용자 확인 필요'))) &&
         <button disabled={busy || !limits} onClick={() => void resume(run.id)}>예산 재검사 후 재개</button>}
     </section>}

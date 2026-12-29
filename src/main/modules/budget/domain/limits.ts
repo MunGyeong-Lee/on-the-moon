@@ -19,8 +19,8 @@ export function normalizeLimit(input: BudgetLimit): BudgetLimit {
 
 export function summarize(limit: BudgetLimit, calls: Usage[], project: string, runId: string, now: number) {
   const date = new Date(now)
-  date.setHours(0, 0, 0, 0)
-  if (limit.period === 'month') date.setDate(1)
+  date.setUTCHours(0, 0, 0, 0)
+  if (limit.period === 'month') date.setUTCDate(1)
   const task = limit.period === 'task'
   const bucket = task ? [project, runId] : date.getTime()
   const unknown: string[] = []
