@@ -78,8 +78,8 @@ it('does not dispatch on denial or a failed plan call',()=>fixture(false,async({
   expect(runs.list()).toHaveLength(1)
 }))
 
-it('blocks invalid, dependent and over-budget proposals even with Self Drive',()=>fixture(true,async({coding,generate,record,check,runs,decisions})=>{
-  for (const text of ['invalid',JSON.stringify({tasks:[a,{...b,dependsOn:['a']}]})]) {
+it('blocks invalid and over-budget proposals even with Self Drive',()=>fixture(true,async({coding,generate,record,check,runs,decisions})=>{
+  for (const text of ['invalid',JSON.stringify({tasks:[a,{...b,dependsOn:['missing']}]})]) {
     generate.mockResolvedValueOnce({text,tokens:6})
     await expect(coding.plan('p','root')).rejects.toThrow()
   }

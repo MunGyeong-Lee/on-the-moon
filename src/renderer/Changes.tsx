@@ -95,6 +95,7 @@ export function Changes({project,runId}:{project:string;runId:string}) {
       <button disabled={busy} onClick={()=>void edit(false)}>원본 요청으로 격리 편집</button>
       <button disabled={busy} onClick={()=>void edit(true)}>작업 계획 요청</button>
       <p>계획 생성도 원 요청의 예산에 포함됩니다. Self Drive가 꺼져 있으면 결정사항에서 계획을 먼저 확인하세요. 실행 승인은 별도입니다.</p>
+      <p>모든 선행 작업이 성공하면 원본 기준의 새 격리 폴더에서 시작합니다. 선행 변경과 출력은 전달하지 않으므로 합류 성공만으로 통합을 검증할 수 없습니다.</p>
     </>}
     {review===null && <p role="status">{result || '변경된 파일이 없습니다.'}</p>}
     {review && <>
