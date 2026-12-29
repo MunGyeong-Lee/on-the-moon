@@ -1,10 +1,16 @@
+import { createProjects } from '../../project/service/projectService'
+import { createProjectRepository } from '../../project/repository/projectRepository'
 import { expect, it, vi } from 'vitest'
-import { createOrchestration } from './orchestrationService'
+import { sequentialWrite, createOrchestration } from './orchestrationService'
 import { DatabaseSync } from 'node:sqlite'
 import { createExecutionRepository } from '../../execution/repository/executionRepository'
 import { createRuns } from '../../execution/service/executionService'
 import { createDecisionStore } from '../../decision/service/decisionService'
 import { createRun } from '../../execution/domain/run'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, realpathSync, readFileSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 
 const task = (id: string, ...dependsOn: string[]) => ({ id, dependsOn, prompt: '같은 문장' })
 const context = { project: 'p', sessionId: 's', messageId: 'original' }
@@ -135,4 +141,92 @@ it('keeps independent roots and routes each decision ID through the store', asyn
     expect((await main.enqueue({...plan, project:'other'})).get('a')).toBe('failed')
     expect(repo.list()).toHaveLength(6)
   } finally { db.close() }
+})
+
+it('serializes writes across directory aliases even after failure', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'moon-sequential-'))
+  const alias = dir + '-alias'
+  symlinkSync(dir, alias)
+  try {
+    let active = 0
+    let peak = 0
+    const outcomes = await Promise.allSettled([dir, alias, dir].map((path, index) =>
+      sequentialWrite(path, async () => {
+        peak = Math.max(peak, ++active)
+        await new Promise(resolve => setTimeout(resolve, 10))
+        active--
+        if (!index) throw new Error('write failed')
+      })))
+    expect(peak).toBe(1)
+    expect(outcomes.map(item => item.status)).toEqual(['rejected','fulfilled','fulfilled'])
+  } finally {
+    unlinkSync(alias)
+    rmdirSync(dir)
+  }
+})
+
+
+it('requires approval, serializes non-Git writes and preserves isolated conflicting edits', async () => {
+  const db = new DatabaseSync(':memory:')
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'moon-local-')))
+  const paths = new Map<string, string>()
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
+    cwd: root, env: { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: '1' }
+  })
+  try {
+    db.exec("CREATE TABLE projects(name TEXT PRIMARY KEY); INSERT INTO projects VALUES ('p'); CREATE TABLE sessions(id TEXT PRIMARY KEY, project TEXT); INSERT INTO sessions VALUES ('s','p')")
+    const repo = createExecutionRepository(db)
+    repo.save({ ...createRun('m', 'test'), id: context.messageId, sessionId: 's',
+      project: 'p', response: 'answer', status: 'completed' })
+    const runs = createRuns(repo, { list: () => [{ id: 'm', provider: 'openai' }], run: vi.fn() },
+      () => {}, { get: () => ({ id: 's', project: 'p' }) }, { resolve: vi.fn() })
+    const projects = createProjects(createProjectRepository(db))
+    const resolveWorkspace = vi.spyOn(projects, 'resolveWorkspace')
+    const approve = vi.fn(async () => false)
+    let active = 0
+    let peak = 0
+    const main = runs.coordinate({ ...ports(), async execute({ cwd, runId, task }) {
+      paths.set(runId!, cwd!)
+      peak = Math.max(peak, ++active)
+      await new Promise(resolve => setTimeout(resolve, 10))
+      active--
+      writeFileSync(join(cwd!, 'line'), task.id + '\n')
+      if (cwd !== root && task.id === 'b') throw new Error('after write')
+    } }, 3, { projects, approve })
+    expect((await main.enqueue(plan)).get('a')).toBe('failed')
+    expect(approve).not.toHaveBeenCalled()
+    await projects.chooseWorkspace('p', async () => root, async () => true)
+    expect((await main.enqueue(plan)).get('a')).toBe('failed')
+    expect(paths.size).toBe(0)
+    expect(approve).toHaveBeenCalledTimes(2)
+    expect(resolveWorkspace).toHaveBeenCalledWith('p', '.')
+    approve.mockResolvedValue(true)
+    expect([...(await main.enqueue(plan)).values()]).toEqual(['completed', 'completed'])
+    expect(peak).toBe(1)
+    expect([...paths.values()]).toEqual([root, root])
+    paths.clear()
+    git('init', '-q')
+    expect((await main.enqueue(plan)).get('a')).toBe('failed')
+    expect(paths.size).toBe(0)
+    writeFileSync(join(root, 'line'), 'original\n')
+    git('add', 'line')
+    git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
+    expect(Object.fromEntries(await main.enqueue(plan))).toEqual({ a: 'completed', b: 'failed' })
+    expect(new Set(paths.values()).size).toBe(2)
+    expect([...paths.values()]).not.toContain(root)
+    expect(readFileSync(join(root, 'line'), 'utf8')).toBe('original\n')
+    const [left, right] = paths.keys()
+    expect(await runs.reviewChanges('other', left)).toBeUndefined()
+    expect(await runs.reviewChanges('p', left)).toMatchObject({
+      changes: [{ path: 'line', diff: expect.stringContaining('-original') }],
+      conflicts: [{ runId: right, path: 'line', lineOverlap: true }]
+    })
+  } finally {
+    db.close()
+    for (const path of paths.values()) {
+      if (path && path !== root && dirname(path).startsWith(join(realpathSync(tmpdir()), 'moon-task-')))
+        rmSync(dirname(path), { recursive: true, force: true })
+    }
+    rmSync(root, { recursive: true, force: true })
+  }
 })
