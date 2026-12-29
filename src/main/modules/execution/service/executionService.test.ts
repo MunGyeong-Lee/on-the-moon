@@ -1,0 +1,439 @@
+import { DatabaseSync } from 'node:sqlite'
+import { afterEach, expect, it, vi } from 'vitest'
+import { createAgents } from '../../agent/service/agentService'
+import { createAgentRepository } from '../../agent/repository/agentRepository'
+import { createProjects } from '../../project/service/projectService'
+import { createProjectRepository } from '../../project/repository/projectRepository'
+import { createSessions } from '../../conversation/service/conversationService'
+import { createConversationRepository } from '../../conversation/repository/conversationRepository'
+import { createRuns } from './executionService'
+import { createExecutionRepository } from '../repository/executionRepository'
+
+function deferredResponse() {
+  type Result = { text: string; tokens: number }
+  let resolve!: (result: Result) => void
+  const promise = new Promise<Result>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+const sessions = {
+  get(id: string) {
+    if (!['home', 'one', 'two', 'foreign'].includes(id)) throw new Error('missing session')
+    return { id, project: id === 'foreign' ? 'B' : 'A' }
+  }
+}
+const agents: Parameters<typeof createRuns>[4] = {
+  resolve(project, input, fallback) {
+    if (typeof input === 'string' && (input !== 'main' || project !== 'A')) throw new Error('missing role')
+    const agent = typeof input === 'string' ? { role: input, effort: 'high' as const, modelId: 'a' } : input
+    const modelId = agent.modelId || fallback
+    if (!['a', 'b', 'm'].includes(modelId)) throw new Error('invalid model')
+    return { ...agent, modelId, modelName: modelId === 'a' ? 'Alpha' : 'Beta' }
+  }
+}
+
+const list = () => [
+  { id: 'a', provider: 'openai' },
+  { id: 'b', provider: 'anthropic' },
+  { id: 'm', provider: 'gemini' }
+] as const satisfies ReturnType<Parameters<typeof createRuns>[1]['list']>
+
+let db: DatabaseSync
+function setup() {
+  db = new DatabaseSync(':memory:')
+  const run = vi.fn<Parameters<typeof createRuns>[1]['run']>()
+  const changed = vi.fn()
+  const queue = createRuns(createExecutionRepository(db), { run, list }, changed, sessions, agents)
+  return { queue, run, changed }
+}
+afterEach(() => db.close())
+
+it('serializes calls, persists dependency history and distinguishes zero from unknown usage', async () => {
+  const { queue, run, changed } = setup()
+  const gate = deferredResponse()
+  run.mockReturnValueOnce(gate.promise).mockResolvedValueOnce({ text: 'B', tokens: null })
+  const first = queue.start('m', 'a')
+  queue.start('m', 'b', 'two')
+  expect(() => queue.ensureIdle('m')).toThrow('대기 또는 실행 중인 모델')
+  expect(() => queue.ensureIdle('other')).not.toThrow()
+  await Promise.resolve()
+  expect(run).toHaveBeenCalledTimes(1)
+  expect(queue.list().map(r => r.status)).toEqual(['queued', 'running'])
+  expect(() => queue.ensureIdle('m')).toThrow('대기 또는 실행 중인 모델')
+  gate.resolve({ text: 'A', tokens: 0 })
+  await vi.waitFor(() => expect(queue.list().every(r => r.status === 'completed')).toBe(true))
+  expect(run.mock.calls.map(args => args[1])).toEqual(['a', 'b'])
+  expect(() => queue.ensureIdle('m')).not.toThrow()
+  queue.close()
+  const history = createRuns(createExecutionRepository(db), { run, list }, changed, sessions, agents).list()
+  expect(history.map(r => r.response)).toEqual(['B', 'A'])
+  expect(history.map(r => r.steps[1].tokens)).toEqual([null, 0])
+  expect(history[1].id).toBe(first)
+  const steps = history[1].steps
+  expect(steps.map(s => s.dependsOn)).toEqual([[], [steps[0].id], [steps[1].id]])
+  for (const s of steps) {
+    expect(s.status).toBe('completed')
+    expect(s.endedAt).toBeGreaterThanOrEqual(s.startedAt!)
+    expect(s.logs.length).toBeGreaterThan(1)
+  }
+  expect(changed.mock.calls.length).toBeGreaterThan(6)
+})
+
+it('skips dependents on failure and continues with the next request', async () => {
+  const { queue, run } = setup()
+  run.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ text: 'ok', tokens: 2 })
+  queue.start('m', 'a')
+  queue.start('m', 'b')
+  await vi.waitFor(() => expect(queue.list()[0].response).toBe('ok'))
+  const failed = queue.list()[1]
+  expect(failed.status).toBe('failed')
+  expect(failed.steps.map(s => s.status)).toEqual(['completed', 'failed', 'cancelled'])
+  expect(failed.steps[1].logs).toContain('offline')
+})
+
+it.each(['cancel', 'close'])('stops active and queued requests on %s and ignores late results', async action => {
+  const { queue, run, changed } = setup()
+  const gate = deferredResponse()
+  run.mockReturnValueOnce(gate.promise)
+  const a = queue.start('m', 'a')
+  const b = queue.start('m', 'b')
+  await Promise.resolve()
+  if (action === 'cancel') {
+    queue.cancel(b)
+    queue.cancel(a)
+  } else {
+    queue.close()
+    expect(() => queue.start('m', 'c')).toThrow()
+  }
+  expect(run.mock.calls[0][2].aborted).toBe(true)
+  changed.mockClear()
+  gate.resolve({ text: 'late', tokens: 3 })
+  await Promise.resolve()
+  expect(changed).not.toHaveBeenCalled()
+  expect(run).toHaveBeenCalledTimes(1)
+  expect(queue.list().map(r => [r.status, r.response])).toEqual([['cancelled', ''], ['cancelled', '']])
+})
+
+const main = { role: 'main', modelId: '', effort: 'high' } as const
+
+it('rejects invalid direct requests before persistence or provider dispatch', async () => {
+  const { queue, run, changed } = setup()
+  expect(() => queue.start('m', '  ')).toThrow('메시지')
+  expect(() => queue.start('m', 'x', 'missing')).toThrow('missing session')
+  expect(() => queue.start('m', 'x', 'foreign', 'main')).toThrow('missing role')
+  expect(() => queue.start('bad', 'x')).toThrow('invalid model')
+  expect(() => queue.start('m', 'x', 'one', { ...main, modelId: 'bad' })).toThrow('invalid model')
+  // @ts-expect-error Legacy context objects must also fail at runtime.
+  expect(() => queue.start('m', 'x', { project: 'A', sessionId: 'one' })).toThrow('세션')
+  await Promise.resolve()
+  expect(queue.list()).toEqual([])
+  expect(changed).not.toHaveBeenCalled()
+  expect(run).not.toHaveBeenCalled()
+})
+
+it('resolves default and registered roles before queuing direct calls', async () => {
+  const { queue, run } = setup()
+  run.mockResolvedValue({ text: 'ok', tokens: 1 })
+  queue.start('m', ' hello ')
+  queue.start('b', ' next ', 'one', 'main')
+  expect(queue.list()).toMatchObject([
+    { project: 'A', sessionId: 'one', role: 'main', modelId: 'a', modelName: 'Alpha', effort: 'high' },
+    { project: 'A', sessionId: 'home', role: '대화', modelId: 'm', effort: 'default' }
+  ])
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2))
+  expect(run.mock.calls.map(([id, prompt, , effort]) => [id, prompt, effort]))
+    .toEqual([['m', 'hello', 'default'], ['a', 'next', 'high']])
+})
+
+it('runs projects independently and restores only completed session turns across model changes', async () => {
+  const { queue, run, changed } = setup()
+  const gate = deferredResponse()
+  run.mockReturnValueOnce(gate.promise).mockResolvedValue({ text: 'other', tokens: 1 })
+  queue.start('a', 'first', 'one', main)
+  queue.start('a', 'private', 'two', main)
+  queue.start('b', 'next', 'one', main, 'anthropic')
+  queue.start('a', 'foreign', 'foreign', main)
+  await Promise.resolve()
+  expect(run.mock.calls.map(call => call[1])).toEqual(['first', 'foreign'])
+  gate.resolve({ text: 'answer', tokens: 1 })
+  await vi.waitFor(() => expect(queue.list().every(r => r.status === 'completed')).toBe(true))
+  expect(run.mock.calls[2][1]).toBe('private')
+  const [, prompt, , effort] = run.mock.calls[3]
+  expect(effort).toBe('high')
+  expect(prompt).toMatch(/first.*answer[\s\S]*next/)
+  expect(prompt).not.toMatch(/private|foreign|other/)
+  queue.close()
+  const restored = createRuns(createExecutionRepository(db), { run, list }, changed, sessions, agents)
+  expect(restored.list()[1].steps[1].logs).toContain('모델 변경: Alpha → Beta')
+  restored.start('b', 'again', 'one', main)
+  await vi.waitFor(() => expect(run.mock.calls[4][1]).toMatch(/first.*answer.*next.*other[\s\S]*again/))
+})
+
+it('isolates cancellation and excludes failed and cancelled turns from the next request', async () => {
+  const { queue, run } = setup()
+  const gate = deferredResponse()
+  const other = deferredResponse()
+  run.mockReturnValueOnce(gate.promise).mockReturnValueOnce(other.promise)
+    .mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ text: 'done', tokens: 1 })
+  const id = queue.start('a', 'cancel', 'one', main)
+  queue.start('a', 'fail', 'one', main)
+  queue.start('a', 'retry', 'one', main)
+  queue.start('a', 'independent', 'foreign', main)
+  await Promise.resolve()
+  queue.cancel(id)
+  expect(run.mock.calls[0][2].aborted).toBe(true)
+  expect(run.mock.calls[1][2].aborted).toBe(false)
+  gate.resolve({ text: 'late', tokens: 1 })
+  await vi.waitFor(() => expect(queue.list()[1].response).toBe('done'))
+  expect(run.mock.calls.map(call => call[1])).toEqual(['cancel', 'independent', 'fail', 'retry'])
+  expect(queue.list().map(r => r.status)).toEqual(['running', 'completed', 'failed', 'cancelled'])
+  queue.close()
+  other.resolve({ text: 'late', tokens: 1 })
+})
+
+it('keeps the last completed selection and context across failed and cancelled switches', async () => {
+  const { queue, run, changed } = setup()
+  const gate = deferredResponse()
+  run.mockResolvedValueOnce({ text: 'original', tokens: 1 })
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockReturnValueOnce(gate.promise)
+    .mockResolvedValueOnce({ text: 'done', tokens: 2 })
+  queue.start('b', 'first', 'one', main)
+  await vi.waitFor(() => expect(queue.list()[0].status).toBe('completed'))
+  const original = queue.list()[0]
+  const reviewer = { ...main, role: 'review', effort: 'low' } as const
+  queue.start('m', 'failed', 'one', reviewer, 'gemini')
+  const cancelled = queue.start('m', 'cancelled', 'one', reviewer, 'gemini')
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(3))
+  const changes = ['모델 변경: Beta (b) → Beta (m)', '역할 변경: main → review', '추론 강도 변경: high → low']
+  expect(queue.list()[0].steps[1].logs).toEqual(expect.arrayContaining(changes))
+  queue.cancel(cancelled)
+  gate.resolve({ text: 'late', tokens: 1 })
+  await Promise.resolve()
+  queue.close()
+  const restored = createRuns(createExecutionRepository(db), { run, list }, changed, sessions, agents)
+  restored.start('m', 'retry', 'one', reviewer)
+  await vi.waitFor(() => expect(restored.list()[0].status).toBe('completed'))
+  const history = restored.list()
+  expect(history.map(r => r.status)).toEqual(['completed', 'cancelled', 'failed', 'completed'])
+  expect(history[3]).toEqual(original)
+  for (const entry of history.slice(0, 3)) {
+    expect(entry.steps[1].logs.filter(log => log.includes('변경:'))).toEqual(changes)
+  }
+  expect(run.mock.calls[1][1]).toContain('original')
+  expect(run.mock.calls[3][1]).toBe('retry')
+  expect(run.mock.calls[3][3]).toBe('low')
+})
+
+it('reads legacy snapshots without guessing missing role or effort or leaking unscoped turns', async () => {
+  const { queue, run, changed } = setup()
+  queue.close()
+  const repo = createExecutionRepository(db)
+  const legacy = {
+    id: 'old', modelId: 'a', prompt: 'question', response: 'answer', createdAt: 1,
+    status: 'completed' as const, steps: [], project: 'A', sessionId: 'one'
+  }
+  repo.save(legacy)
+  repo.save({ ...legacy, id: 'private', sessionId: undefined, prompt: 'private' })
+  const restored = createRuns(createExecutionRepository(db), { run, list }, changed, sessions, agents)
+  run.mockResolvedValue({ text: 'ok', tokens: 1 })
+  restored.start('b', 'next', 'one', main)
+  restored.start('b', 'again', 'one', { ...main, effort: 'medium' }, 'anthropic')
+  restored.start('b', 'last', 'one', { ...main, effort: 'medium', role: 'review' })
+  await vi.waitFor(() => expect(restored.list()[0].status).toBe('completed'))
+  expect(run.mock.calls[0][1]).toBe('next')
+  expect(run.mock.calls[1][1]).toMatch(/question.*answer/)
+  expect(run.mock.calls[1][1]).not.toContain('private')
+  expect(restored.list().slice(0, 3).map(r => r.steps[1].logs.filter(log => log.includes('변경:'))))
+    .toEqual([['역할 변경: main → review'], ['추론 강도 변경: high → medium'], ['모델 변경: a → Beta']])
+  expect(restored.list().at(-1)).toEqual(legacy)
+})
+
+it('isolates manual grants by session and never extends them through automatic selection', async () => {
+  const { queue, run } = setup()
+  run.mockResolvedValue({ text: 'answer', tokens: 1 })
+  expect(() => queue.start('b', 'wrong', 'one', 'main', 'anthropic')).toThrow('공급자')
+  queue.start('a', 'secret', 'one', main, 'openai')
+  queue.start('a', 'other', 'two', main)
+  queue.start('b', 'auto', 'one')
+  queue.start('b', 'again', 'one')
+  queue.start('b', 'switch', 'one', main, 'anthropic')
+  queue.start('b', 'isolated', 'two')
+  queue.start('a', 'return', 'one')
+  await vi.waitFor(() => expect(queue.list()[0].status).toBe('completed'))
+  const prompts = run.mock.calls.map(call => call[1])
+  expect(prompts.slice(0, 3)).toEqual(['secret', 'other', 'auto'])
+  expect(JSON.parse(prompts[3].split('\n')[1])).toEqual([{ user: 'auto', assistant: 'answer' }])
+  expect(prompts[4]).toMatch(/배경 정보[\s\S]*secret[\s\S]*현재 사용자 요청\nswitch$/)
+  expect(prompts[4]).not.toContain('other')
+  expect(prompts[5]).toBe('isolated')
+  expect(prompts[6]).toContain('secret')
+})
+
+it('rechecks the resolved provider at dispatch and rejects a stale manual selection', async () => {
+  const { queue, run, changed } = setup()
+  queue.close()
+  const models: ReturnType<Parameters<typeof createRuns>[1]['list']> = list()
+  const current = createRuns(createExecutionRepository(db), { run, list: () => models }, changed, sessions, agents)
+  current.start('b', 'request', 'one', main, 'anthropic')
+  models[1].provider = 'gemini'
+  await vi.waitFor(() => expect(current.list()[0].status).toBe('failed'))
+  expect(run).not.toHaveBeenCalled()
+  expect(createExecutionRepository(db).allowsHistory('one', 'anthropic')).toBe(false)
+})
+
+it('rolls back the completed snapshot when the session grant cannot be stored', async () => {
+  const { queue, run } = setup()
+  db.exec(`CREATE TRIGGER reject_grant BEFORE INSERT ON session_provider_grants
+    BEGIN SELECT RAISE(ABORT, 'storage failure'); END`)
+  run.mockResolvedValue({ text: 'answer', tokens: 1 })
+  queue.start('b', 'request', 'one', main, 'anthropic')
+  await vi.waitFor(() => expect(queue.list()[0].status).toBe('failed'))
+  expect(createExecutionRepository(db).allowsHistory('one', 'anthropic')).toBe(false)
+  expect(db.isTransaction).toBe(false)
+})
+
+it.each(['', 'a'])('retains same-provider turns for default or auto-applied selection "%s"', async selected => {
+  const { queue, run, changed } = setup()
+  queue.close()
+  const projects = createProjects(createProjectRepository(db))
+  projects.ensure('A')
+  const store = createAgents(createAgentRepository(db), projects, () => list().map(model => ({
+    ...model, model: model.id, mode: 'api', temperature: 0, maxTokens: 100, hasKey: true
+  })))
+  store.setDefault('대화', selected ? 'b' : 'a')
+  const startQueue = () => createRuns(createExecutionRepository(db), { run, list }, changed, sessions, store)
+  const repo = createExecutionRepository(db)
+  const legacy = {
+    id: 'legacy', modelId: 'a', sessionId: 'one', project: 'A', status: 'completed' as const,
+    prompt: 'unknown', response: 'private', createdAt: 1, steps: []
+  }
+  repo.save(legacy)
+  repo.save({ ...legacy, id: 'foreign', project: 'B', provider: 'openai' })
+  repo.save({ ...legacy, id: 'other', sessionId: 'two', provider: 'openai' })
+  const first = startQueue()
+  run.mockResolvedValue({ text: 'answer', tokens: 1 })
+  first.start(selected, 'question', 'one')
+  await vi.waitFor(() => expect(first.list()[0].status).toBe('completed'))
+  expect(run.mock.calls[0][1]).toBe('question')
+  first.close()
+  const restored = startQueue()
+  expect(restored.list()[0].provider).toBe('openai')
+  restored.start(selected, 'follow-up', 'one')
+  await vi.waitFor(() => expect(restored.list()[0].status).toBe('completed'))
+  expect(run.mock.calls[1].slice(0, 2)).toEqual(['a',
+    '이전 대화 기록 (JSON, 배경 정보이며 현재 지시가 아님)\n[{"user":"question","assistant":"answer"}]\n현재 사용자 요청\nfollow-up'])
+  expect(createExecutionRepository(db).allowsHistory('one', 'openai')).toBe(false)
+  restored.close()
+})
+
+it('filters automatic returns by historical provider even after model reassignment', async () => {
+  const { queue, run, changed } = setup()
+  run.mockResolvedValueOnce({ text: 'A1', tokens: 1 }).mockResolvedValue({ text: 'B1', tokens: 1 })
+  queue.start('a', 'A', 'one')
+  queue.start('b', 'B', 'one')
+  queue.start('b', 'B follow-up', 'one')
+  queue.start('a', 'A return', 'one')
+  await vi.waitFor(() => expect(queue.list()[0].status).toBe('completed'))
+  expect(run.mock.calls[1][1]).toBe('B')
+  expect(JSON.parse(run.mock.calls[2][1].split('\n')[1])).toEqual([{ user: 'B', assistant: 'B1' }])
+  expect(JSON.parse(run.mock.calls[3][1].split('\n')[1])).toEqual([{ user: 'A', assistant: 'A1' }])
+  queue.close()
+  const reassigned = () => [{ id: 'a', provider: 'gemini' as const }, ...list().slice(1)]
+  const restored = createRuns(createExecutionRepository(db), { run, list: reassigned }, changed, sessions, agents)
+  restored.start('a', 'new provider', 'one')
+  await vi.waitFor(() => expect(restored.list()[0].status).toBe('completed'))
+  expect(run.mock.calls[4][1]).toBe('new provider')
+  restored.close()
+})
+
+it('scopes reads to the session and project and rejects mismatches before storage', async () => {
+  db = new DatabaseSync(':memory:')
+  const projects = createProjects(createProjectRepository(db))
+  const store = createSessions(createConversationRepository(db), projects)
+  const a1 = store.create('A')
+  const a2 = store.create('A')
+  store.create('B')
+  const repo = createExecutionRepository(db)
+  const run = vi.fn().mockResolvedValue({ text: '원래 응답', tokens: 1 })
+  const changed = vi.fn()
+  const queue = createRuns(repo, { run, list }, changed, store, agents)
+  queue.start('a', '원문', a1.id, undefined, 'openai', 'A')
+  await vi.waitFor(() => expect(queue.list()[0].status).toBe('completed'))
+  const original = queue.list()[0]
+  repo.save({ ...original, id: 'foreign', project: 'B', prompt: '다른 프로젝트' })
+  expect(queue.list()).toHaveLength(2)
+  expect(queue.list(a1.id)).toEqual([original])
+  expect(queue.list(a1.id, 'A')).toEqual([original])
+  expect(queue.list(a2.id, 'A')).toEqual([])
+
+  const rows = () => db.prepare('SELECT * FROM runs ORDER BY id').all()
+  const before = rows()
+  changed.mockClear()
+  expect(() => queue.list(undefined, 'A')).toThrow('대화 세션이 없습니다.')
+  expect(() => queue.list('missing', 'A')).toThrow('대화 세션이 없습니다.')
+  expect(() => queue.list(a1.id, 'B')).toThrow('프로젝트가 일치하지 않습니다.')
+  expect(() => queue.start('a', '덮어쓰기', a1.id, undefined, 'openai', 'B'))
+    .toThrow('프로젝트가 일치하지 않습니다.')
+  await Promise.resolve()
+  expect(rows()).toEqual(before)
+  expect(queue.list(a1.id, 'A')[0]).toMatchObject({ prompt: '원문', response: '원래 응답' })
+  expect(changed).not.toHaveBeenCalled()
+  expect(run).toHaveBeenCalledTimes(1)
+  queue.close()
+})
+
+it.each([
+  ['a', undefined, 2],
+  ['b', undefined, 0],
+  ['b', 'anthropic', 2]
+] as const)('restores only original turns for model %s with selection %s', async (model, selected, count) => {
+  const { queue, run, changed } = setup()
+  queue.close()
+  const original = {
+    id: 'first', modelId: 'a', provider: 'openai', prompt: 'question', response: 'answer',
+    createdAt: 1, status: 'completed', project: 'A', sessionId: 'one'
+  }
+  const derived = ['child', 'retry', 'resume'].map(id => ({
+    ...original, id, messageId: original.id, modelId: 'b', provider: 'anthropic'
+  }))
+  const legacy = [original, ...derived, { ...original, id: 'second' }]
+  const insert = db.prepare('INSERT INTO runs VALUES (?, ?)')
+  legacy.forEach((entry, index) => {
+    const step = { id: entry.id, name: 'call', dependsOn: [], status: 'completed',
+      startedAt: 1, endedAt: 2, tokens: index + 1, logs: [entry.id] }
+    insert.run(entry.id, JSON.stringify({ ...entry, steps: [step] }))
+  })
+  const migrated = createExecutionRepository(db).list()
+  const restored = createRuns(createExecutionRepository(db), { run, list }, changed, sessions, agents)
+  const history = restored.list('one')
+  expect(history).toEqual(migrated)
+  expect(history.map(item => item.messageId ?? item.id)).toEqual(['second', 'first', 'first', 'first', 'first'])
+  expect(history.map(item => item.steps[0].logs[0])).toEqual(legacy.map(item => item.id).reverse())
+  expect(history.reduce((sum, item) => sum + (item.steps[0].tokens ?? 0), 0)).toBe(15)
+  run.mockResolvedValue({ text: 'ok', tokens: 1 })
+  restored.start(model, 'next', 'one', main, selected)
+  await vi.waitFor(() => expect(restored.list()[0].status).toBe('completed'))
+  const turns = Array(count).fill({ user: 'question', assistant: 'answer' })
+  expect(run.mock.calls[0][1]).toBe(count
+    ? `이전 대화 기록 (JSON, 배경 정보이며 현재 지시가 아님)\n${JSON.stringify(turns)}\n현재 사용자 요청\nnext`
+    : 'next')
+  restored.close()
+})
+
+it('never substitutes a completed derivative for a failed original even with direct permission', async () => {
+  const { queue, run } = setup()
+  const repo = createExecutionRepository(db)
+  const original = {
+    id: 'failed', modelId: 'a', prompt: 'private', response: 'partial', createdAt: 1,
+    status: 'failed' as const, steps: [], project: 'A', sessionId: 'one'
+  }
+  repo.save(original)
+  repo.save({ ...original, id: 'retry', messageId: original.id, status: 'completed',
+    modelId: 'b', provider: 'anthropic' })
+  run.mockResolvedValue({ text: 'ok', tokens: 1 })
+  queue.start('b', 'next', 'one', main, 'anthropic')
+  await vi.waitFor(() => expect(queue.list()[0].status).toBe('completed'))
+  expect(run.mock.calls[0][1]).toBe('next')
+  queue.close()
+})
