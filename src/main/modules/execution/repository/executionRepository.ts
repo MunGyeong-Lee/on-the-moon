@@ -91,5 +91,15 @@ export function createExecutionRepository(db: DatabaseSync) {
     return readSelections.all(sessionId, project) as ModelSelection[]
   }
 
-  return { list, save, allowsHistory, saveWithGrant, recordSelection, listSelections }
+  function claimInterrupted(run: Run) {
+    const { prompt, response, ...metadata } = run
+    const result = db.prepare(`UPDATE runs SET snapshot = ?
+      WHERE id = ? AND json_extract(snapshot, '$.status') = 'cancelled'
+        AND json_extract(snapshot, '$.resumeState') = 'ready'
+        AND json_extract(snapshot, '$.messageId') = id`)
+      .run(JSON.stringify({ ...metadata, messageId:run.id }), run.id)
+    if (result.changes !== 1) throw new Error('이미 처리한 실행입니다.')
+  }
+
+  return { claimInterrupted, list, save, allowsHistory, saveWithGrant, recordSelection, listSelections }
 }

@@ -54,6 +54,10 @@ export function createRuns(
   }
 
   function stop(run: Run, reason: string, failed = false) {
+    if (reason === '앱 종료로 중단' || reason === '이전 세션 종료로 중단') {
+      run.resumeState = run.conversationProvider && !run.messageId && run.steps[1]?.startedAt === null
+        ? 'ready' : 'review'
+    }
     stopRun(run, reason, failed)
     paused.delete(run.id)
     pending.delete(run.id)
@@ -186,7 +190,7 @@ export function createRuns(
     agent: Agent | string = { role: '대화', modelId: '', effort: 'default' },
     manualProvider?: Provider,
     expectedProject?: string,
-    validateCall?: () => void
+    validateCall?: () => void, ai = false
   ): string {
     if (closed) throw new Error('실행 큐가 종료되었습니다.')
     if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('메시지를 입력하세요.')
@@ -196,6 +200,7 @@ export function createRuns(
     const { modelId, role, effort, modelName } = agents.resolve(project, agent, id)
     currentModel(modelId, manualProvider)
     const run = createRun(modelId, prompt.trim(), { project, sessionId, role, effort, modelName })
+    if (!ai && !validateCall) run.conversationProvider = currentModel(modelId).provider
     if (validateCall) beforeCall.set(run, validateCall)
     if (manualProvider) selections.set(run, manualProvider)
     save(run)
@@ -220,7 +225,7 @@ export function createRuns(
       const resumable = binding && decisions.claimContinuation && result.decision !== 'configure'
       return { ...result, ...(decisions.receive && { decisionId }), ...(resumable && { ownerKey }) }
     }
-    const runId = start(result.modelId, prompt, sessionId, undefined, undefined, project)
+    const runId = start(result.modelId, prompt, sessionId, undefined, undefined, project, undefined, true)
     return { ...result, runId, ...(decisions.receive && { decisionId }) }
   }
 
@@ -245,6 +250,31 @@ export function createRuns(
       check(sessionId, decisionId, request, id, binding)
     })
     return { decisionId, runId }
+  }
+
+  function resume(id: string, sessionId: string, project: string) {
+    if (closed) throw new Error('실행 큐가 종료되었습니다.')
+    validateSelectionSession(sessionId, project)
+    const run = list(sessionId, project).find(item => item.id === id)
+    if (!run || run.status !== 'cancelled' || run.messageId || run.resumeState !== 'ready' ||
+        !run.conversationProvider || run.steps[1]?.startedAt !== null)
+      throw new Error('재개할 수 없는 실행입니다.')
+    const model = currentModel(run.modelId, run.conversationProvider)
+    const selected = agents.resolve(project, { role:run.role!, effort:run.effort!, modelId:run.modelId }, run.modelId)
+    if (selected.modelName !== run.modelName || model.mode !== 'cli') throw new Error('CLI 모델을 다시 선택하세요.')
+    if (budget?.check(project, id, model.mode)) throw new Error('예산 한도와 미확인 사용량을 확인하세요.')
+    for (const step of run.steps) {
+      if (step.status === 'completed') continue
+      step.status = 'queued'
+      step.startedAt = step.endedAt = null
+      step.logs.push('사용자가 재개함')
+    }
+    delete run.resumeState
+    run.status = 'queued'
+    repo.claimInterrupted(run)
+    pending.set(id, run)
+    queueMicrotask(() => drain(project))
+    changed()
   }
 
   function resumeBudget(id: string) {
@@ -362,5 +392,5 @@ export function createRuns(
     }, parallelism ?? limit)
   }
 
-  return { coordinate, limit, setLimit, finishReview: localTasks.finish, reviewChanges: localTasks.review, list, resumeBudget, recordSelection, listSelections, start, startAi, resumeAi, cancel, close, ensureIdle }
+  return { resume, coordinate, limit, setLimit, finishReview: localTasks.finish, reviewChanges: localTasks.review, list, resumeBudget, recordSelection, listSelections, start, startAi, resumeAi, cancel, close, ensureIdle }
 }
