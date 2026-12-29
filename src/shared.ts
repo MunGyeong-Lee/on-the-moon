@@ -19,6 +19,7 @@ export interface Moon {
     choose(project: string): Promise<string | null>
   }
  budget: {
+   correct(callId:string, unit:BudgetLimit['unit'], value:number):Promise<void>
    list():Promise<BudgetLimit[]>
    save(limit:BudgetLimit):Promise<void>
    summary(project:string,runId:string):Promise<BudgetSummary[]>

@@ -7,6 +7,7 @@ const moon: Moon = {
     choose: project => ipcRenderer.invoke('workspace:choose', project)
   },
   budget: {
+    correct: (id, unit, value) => ipcRenderer.invoke('budget:correct', id, unit, value),
     list: () => ipcRenderer.invoke('budget:list'),
     save: limit => ipcRenderer.invoke('budget:save', limit),
     summary: (project, runId) => ipcRenderer.invoke('budget:summary', project, runId),
