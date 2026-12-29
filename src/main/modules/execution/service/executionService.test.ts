@@ -832,3 +832,31 @@ it('registers from one permitted conversation response and never guesses a forei
   expect(queue.registrations('B')).toEqual([])
   queue.close()
 })
+
+it('persists revisions in the original queue slot and keeps completed work immutable',async()=>{
+  const {run}=setup()
+  const repo=createExecutionRepository(db)
+  const open=()=>createRuns(repo,{run,list},vi.fn(),sessions,agents,undefined,undefined,undefined,undefined,true)
+  const queue=open()
+  async function turn(prompt:string,targetId?:string){
+    run.mockResolvedValueOnce({text:JSON.stringify({answer:'ok',kind:targetId?'change':'create',prompt,targetId}),tokens:null})
+    const id=queue.start('a',prompt)
+    await vi.waitFor(()=>expect(queue.list()[0]?.status).toBe('completed'))
+    return id
+  }
+  const a=await turn('A'), b=await turn('B')
+  const edit=await turn('A revised',a)
+  expect(queue.registrations('A').map(t=>t.id)).toEqual([a,b])
+  const completed=queue.list().find(row=>row.id===edit)!
+  completed.registration!.status='completed'
+  repo.save(completed)
+  const extra=await turn('A follow-up',a)
+  await turn('foreign','missing')
+  queue.close()
+  const reopened=open()
+  expect(reopened.registrations('A')).toMatchObject([
+    {id:a,prompt:'A revised',status:'completed'},{id:b,prompt:'B'},{id:extra,parentId:a}
+  ])
+  expect(reopened.list().find(row=>row.id===a)?.prompt).toBe('A')
+  reopened.close()
+})
