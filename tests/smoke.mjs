@@ -827,6 +827,68 @@ echo mock-response
   await panel.getByRole('button',{name:'결정사항'}).click()
   await panel.locator('.legend svg.lucide-message-circle-question-mark').waitFor()
   assert.equal(await panel.locator('.legend .badge').innerText(),'응답 대기')
+  {
+    const target = await again.evaluate(() => window.moon.createSession('결정 화면 검사'))
+    await app.close()
+    const db = new DatabaseSync(join(dir,'moon.sqlite'))
+    try {
+      const insert = db.prepare(`INSERT INTO decisions
+        (id,sessionId,requestId,kind,status,title,reason,createdAt) VALUES (?,?,?,?,?,?,?,?)`)
+      for (const [kind,status,reason] of [
+        ['decision','waiting','독립 검수 필요'],['model','waiting','모델 변경 제안'],
+        ['execution','waiting','명령 승인 필요'],['model','automatic','난이도 낮음 · 비용 낮음']
+      ]) {
+        const id='ui-'+kind+'-'+status
+        insert.run(id,target.id,id,kind,status,'검수 작업',reason,Date.now())
+      }
+    } finally { db.close() }
+    again = await open()
+    await again.getByRole('button',{name:target.project,exact:true}).click()
+    const side=again.locator('aside')
+    await side.getByRole('button',{name:'결정사항',exact:true}).click()
+    await side.getByText('응답 대기 3건',{exact:true}).waitFor()
+    await side.getByText('모델 변경 · 자동 결정').waitFor()
+    await side.getByText('난이도 낮음 · 비용 낮음').waitFor()
+    const draft=again.locator('main textarea')
+    await draft.fill('기존 초안')
+    const question=side.locator('.decision').filter({hasText:'독립 검수 필요'})
+    await question.getByText('대화에서 물어보기').click()
+    await again.waitForFunction(()=>document.querySelector('main textarea').value.includes('ui-decision-waiting'))
+    assert.match(await draft.inputValue(),/^기존 초안[\s\S]*독립 검수 필요/)
+    assert.equal((await again.evaluate(id=>window.moon.decisions.list(id),target.id))
+      .filter(row=>row.status==='waiting').length,3)
+    await question.getByRole('button',{name:'승인',exact:true}).click()
+    await side.getByText('응답 대기 2건',{exact:true}).waitFor()
+    await side.getByText('실행 승인 · 응답 대기').waitFor()
+    await side.locator('.decisionSettings summary').click()
+    await side.getByLabel('Self Drive',{exact:true}).check()
+    await side.getByText(/자동 모델 선택이 중단됩니다/).waitFor()
+    await side.getByText('프로젝트 설정 저장').click()
+    await side.getByText('설정을 저장했습니다.').waitFor()
+    const saved=await again.evaluate(name=>window.moon.decisions.settings(name),target.project)
+    assert.equal(saved.selfDrive,true)
+    for (const [provider, presets] of Object.entries({
+      openai:['ask','approveForMe','fullAccess'],
+      anthropic:['ask','acceptEdits','approveForMe','fullAccess'],
+      gemini:['ask','fullAccess']
+    })) {
+      const candidate=await again.evaluate(async provider=>{
+        const models=await window.moon.listModels()
+        return models.find(m=>m.provider===provider) ?? await window.moon.saveModel({
+          provider,mode:'cli',model:'policy-test',temperature:0.5,maxTokens:200
+        })
+      },provider)
+      const picker=again.getByLabel('실행 모델',{exact:true})
+      await picker.selectOption(candidate.id)
+      const menu=side.locator('.decisionSettings select')
+      await again.waitForFunction(n=>document.querySelector('.decisionSettings select')?.options.length===n,presets.length)
+      assert.deepEqual(await menu.locator('option').evaluateAll(items=>items.map(i=>i.value)),presets)
+      assert.equal(await menu.inputValue(),'ask')
+    }
+    assert.deepEqual(saved.allowedModelIds,[])
+    assert.deepEqual(saved.presets,{openai:'ask',anthropic:'ask',gemini:'ask'})
+    assert.equal((await again.evaluate(name=>window.moon.decisions.settings(name),project)).selfDrive,false)
+  }
   assert.deepEqual(errors, [])
   console.log('Electron smoke passed')
 } finally {

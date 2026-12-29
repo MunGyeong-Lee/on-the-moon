@@ -97,3 +97,15 @@ aside summary .link:before{content:"▸ ";display:inline-block;margin-right:4px}
 aside details[open] .link:before{content:"▾ "}
 aside pre{max-height:40vh;overflow:auto;user-select:text}
 aside .runPrompt{white-space:pre-wrap}
+.tabs button{position:relative}
+.pending{position:absolute;top:0;right:0;background:var(--accent);color:var(--bg);border-radius:10px;min-width:15px;padding:0 3px;font-size:10px}
+.decisions{font-size:13px}
+.decisions small,.decisions [role=status]{color:var(--sub);font-size:12px}
+.decisionSettings{margin:0 0 12px}
+.decisionSettings fieldset,.decision{display:grid;gap:9px;padding:12px}
+.decisionSettings input[type=checkbox]{width:auto;margin:0 4px 0 0;accent-color:var(--accent)}
+.decision{border-top:1px solid var(--line);margin-top:12px;padding-inline:0}
+.decision strong{color:var(--accent)}
+.decision h3{margin:0}
+.decision p{white-space:pre-wrap;user-select:text}
+.decision button{background:var(--tint)}

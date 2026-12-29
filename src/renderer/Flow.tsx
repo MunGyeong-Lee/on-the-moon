@@ -1,3 +1,4 @@
+import { Decisions, useDecisions, type DecisionContext } from './Decisions'
 import { useRef, useState } from 'react'
 import { CircleHelp, CircleCheck, CircleStop, Clock3, GitFork, LoaderCircle, TriangleAlert, MessageCircleQuestion, Bot, ListOrdered, Files } from 'lucide-react'
 import type { Run, Status, Model } from '../shared'
@@ -21,9 +22,11 @@ export function Badge({status:input}:{status:Status|'waitingForResponse'}) {
 }
 const tabs=['작업 흐름','결정사항','에이전트','작업 큐','변경사항']
 const icons=[GitFork,MessageCircleQuestion,Bot,ListOrdered,Files]
-export function Flow({runs,run,pick,models,hasOriginal}:{runs:Run[],hasOriginal:(item:Run)=>boolean,run?:Run,pick:(id:string)=>void,models:Model[]}) {
+export function Flow({runs,run,pick,models,hasOriginal,...context}:DecisionContext & {runs:Run[],hasOriginal:(item:Run)=>boolean,run?:Run,pick:(id:string)=>void,models:Model[]}) {
   const [tab,setTab]=useState(0)
   const focusSelection=useRef(false)
+  const decisions=useDecisions(context.sessionId)
+  const pending=decisions.records.filter(item=>item.status==='waiting').length
   const queue=runs.filter(active)
   const selected=runs.find(item=>item.id===run?.id)
   const visible=tab===3?queue:runs
@@ -31,16 +34,17 @@ export function Flow({runs,run,pick,models,hasOriginal}:{runs:Run[],hasOriginal:
   const Icon=icons[tab]
   const empty=[
     '요청을 보내면 단계별 진행 상황과 로그가 여기에 표시됩니다.',
-    '이 실행에서는 결정 요청 정보를 제공하지 않습니다.',
+    '현재 대화에 결정 요청이 없습니다.',
     '실행을 시작하면 사용한 모델을 확인할 수 있습니다.',
     '이 프로젝트에서 실행 중이거나 대기 중인 요청이 없습니다.',
     '모델 실행 기록에는 파일 변경 정보가 포함되지 않습니다.'
   ]
   return <aside aria-label="프로젝트 작업">
     <header><Icon/><h2>{tabs[tab]}</h2>{tab===0 && selected && <Badge status={selected.status}/>}</header>
-    <div className="tabs" role="group" aria-label="작업 보기">{icons.map((Item,i)=><button key={i} aria-pressed={tab===i} aria-label={tabs[i]} title={tabs[i]} onClick={()=>setTab(i)}><Item/>{tabs[i]}</button>)}</div>
+    <div className="tabs" role="group" aria-label="작업 보기">{icons.map((Item,i)=><button key={i} aria-pressed={tab===i} aria-label={tabs[i]} title={tabs[i]} onClick={()=>setTab(i)}><Item/>{tabs[i]}{i===1 && pending>0 && <span className="pending" aria-hidden>{pending}</span>}</button>)}</div>
     <section className="scroll" aria-label={tabs[tab]}>
-      {tab===0 && runs.length ? <>
+      {tab===1 && <Decisions {...context} {...decisions} models={models}/>}
+      {tab===1 && (decisions.records.length || decisions.error || !decisions.loaded) ? null : tab===0 && runs.length ? <>
         <select ref={element=>{
           if(element && focusSelection.current){
             focusSelection.current=false

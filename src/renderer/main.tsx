@@ -41,6 +41,7 @@ function App(){
   const [flowVersion,showFlow]=useState(0)
   const [focus,pick]=useState('')
   const [busy,setBusy]=useState(false)
+  const composer=useRef<HTMLTextAreaElement>(null)
   const bottom=useRef<HTMLDivElement>(null)
   const session=sessions.find(s=>s.id===current)!
   const project=session.project
@@ -224,7 +225,7 @@ function App(){
       <form className="composer" onSubmit={e=>{e.preventDefault();void send()}}>
         {ready&&modelId&&!model&&<div role="alert">연결이 삭제되었습니다. {agent.modelId?'현재 역할에서 역할 모델을':'실행 모델을'} 다시 선택하세요.</div>}
         {unsupported&&<div role="alert">이 모델은 현재 추론 강도를 지원하지 않습니다. 현재 역할에서 강도를 다시 선택하세요.</div>}
-        <textarea rows={3} aria-label="요청" disabled={busy} placeholder="메시지를 입력하세요" value={draft} onChange={e=>setDrafts({...drafts,[current]:e.target.value})} onKeyDown={e=>{
+        <textarea ref={composer} rows={3} aria-label="요청" disabled={busy} placeholder="메시지를 입력하세요" value={draft} onChange={e=>setDrafts({...drafts,[current]:e.target.value})} onKeyDown={e=>{
           if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing&&e.keyCode!==229){e.preventDefault();void send()}
         }}/>
         <div className="row"><button type="button" aria-label="현재 역할" onClick={()=>showEditor(true)}><Bot/>{agent.role}</button>{models.length?<select aria-label="실행 모델" disabled={savingSelection||!!agent.modelId} value={agent.modelId||selected} onChange={e=>void choose(e.target.value)}>
@@ -235,7 +236,12 @@ function App(){
         <button aria-label="보내기" className="primary push" disabled={savingSelection||!model||unsupported||!draft.trim()||busy}><ArrowUp/></button></div>
       </form>
     </main>
-    <Flow key={current+flowVersion} runs={projectRuns} hasOriginal={hasOriginal} run={run} pick={pick} models={models}/>
+    <Flow key={JSON.stringify([current,flowVersion])} project={project} sessionId={current} provider={model?.provider}
+      ask={question=>{
+        if(workspace.getState().current!==current)return
+        setDrafts(previous=>({...previous,[current]:[previous[current],question].filter(Boolean).join('\n\n')}))
+        composer.current?.focus()
+      }} runs={projectRuns} hasOriginal={hasOriginal} run={run} pick={pick} models={models}/>
     <StatusBar runs={runs}/>
     {editor&&<Agents defaults={defaults} sessionModel={selected} models={models} project={project} current={agent} apply={value=>void choose(value.modelId,value)} close={()=>showEditor(false)}/>}
     {settings&&<Models models={models} current={model?.id??''} close={()=>showSettings(false)} select={autoSelect}/>}
