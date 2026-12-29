@@ -4,7 +4,7 @@ import type { Session } from './main/modules/conversation/dto/session'
 export type * from './main/modules/conversation/dto/session'
 import type { Agent } from './main/modules/agent/dto/agent'
 export type * from './main/modules/agent/dto/agent'
-import type { Run } from './main/modules/execution/dto/run'
+import type { ModelSelection, Run } from './main/modules/execution/dto/run'
 export type * from './main/modules/execution/dto/run'
 
 export interface Moon {
@@ -12,6 +12,8 @@ export interface Moon {
  saveModel(input:ModelInput):Promise<Model>
  removeModel(id:string):Promise<void>
  testModel(id:string, generate?:boolean):Promise<string>
+ recordSelection(sessionId:string,project:string,modelId:string):Promise<ModelSelection>
+ listSelections(sessionId:string,project:string):Promise<ModelSelection[]>
  listRuns(sessionId?:string,expectedProject?:string):Promise<Run[]>
  listSessions():Promise<Session[]>
  createSession(project:string):Promise<Session>
