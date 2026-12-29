@@ -505,6 +505,7 @@ export function createRuns(
     execute(assignment: WorkerArgs[0], send: WorkerArgs[1]): Promise<void>
   }, parallelism: number | undefined = undefined, local?: {
     projects: Pick<ReturnType<typeof createProjects>, 'resolveWorkspace'>
+    selectedModel?: (taskId: string) => string | undefined
     approve: (assignment: Assignment, directory: string, reportWaiting: () => void) => Promise<boolean>
   }) {
     function original(context: RequestContext) {
@@ -527,10 +528,13 @@ export function createRuns(
       },
       async execute(assignment, send, reportApproval) {
         const root = original(assignment)
-        const model = currentModel(root.modelId)
+        const modelId = local?.selectedModel?.(assignment.task.id) ?? root.modelId
+        const model = currentModel(modelId)
+        if (modelId !== root.modelId && model.provider !== root.provider && !repo.allowsHistory(assignment.sessionId, model.provider))
+          throw new Error('공급자 간 대화 전달 권한이 없습니다.')
         if (budget && (!model.mode || budget.check(assignment.project, root.id, model.mode)))
           throw new Error('작업 예산을 확인하세요.')
-        const run = createRun(root.modelId, root.prompt)
+        const run = createRun(modelId, root.prompt)
         Object.assign(run, { project: assignment.project, sessionId: assignment.sessionId,
           messageId: root.id, response: root.response, provider: model.provider })
         run.revisionId = registrations(assignment.project).find(task => task.id === root.id)?.sourceId
@@ -581,5 +585,5 @@ export function createRuns(
       updateTask(project,task,action==='apply'?'completed':'held',action==='discard'?'변경을 폐기했습니다.':undefined)
   }
 
-  return { connectTasks, updateTask, registrations, inspectResume, resume, coordinate, limit, setLimit, finishReview, reviewChanges: localTasks.review, list, resumeBudget, recordSelection, listSelections, start, startAi, resumeAi, cancel, close, ensureIdle }
+  return { allowsHistory: repo.allowsHistory, connectTasks, updateTask, registrations, inspectResume, resume, coordinate, limit, setLimit, finishReview, reviewChanges: localTasks.review, list, resumeBudget, recordSelection, listSelections, start, startAi, resumeAi, cancel, close, ensureIdle }
 }

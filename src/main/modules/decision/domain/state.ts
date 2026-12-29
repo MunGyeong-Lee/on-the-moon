@@ -14,7 +14,7 @@ export function decisionRecords(sessionId: string, id: string, title: string,
   const base = { sessionId, id, title, createdAt: Date.now(),
     ...(result.modelId ? { modelId: result.modelId } : {}) }
   if (result.decision === 'configure')
-    return [{ ...base, kind: 'configure', status: 'waiting', reason: '프로젝트의 허용 모델 설정을 확인하세요.' }]
+    return [{ ...base, kind: 'configure', status: 'waiting', reason: request.reason?.trim() || '프로젝트의 허용 모델 설정을 확인하세요.' }]
 
   if (request.kind !== 'execution') {
     const selected = request.recommendations?.filter(item =>
