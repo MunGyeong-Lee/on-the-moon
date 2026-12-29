@@ -1,0 +1,157 @@
+import type { createAgents } from '../../agent/service/agentService'
+import type { createSessions } from '../../conversation/service/conversationService'
+import type { Agent, Effort, Provider, Run, Step } from '../../../../shared'
+import type { createExecutionRepository } from '../repository/executionRepository'
+import { completeStep, createRun, logSelectionChanges, startStep, stop as stopRun } from '../domain/run'
+
+type Providers = {
+  list(): { id: string; provider: Provider }[]
+  run(id: string, prompt: string, signal: AbortSignal, effort?: Effort): Promise<{ text: string; tokens: number | null }>
+}
+
+export function createRuns(
+  repo: ReturnType<typeof createExecutionRepository>,
+  providers: Providers,
+  changed: () => void,
+  sessions: Pick<ReturnType<typeof createSessions>, 'get'>,
+  agents: Pick<ReturnType<typeof createAgents>, 'resolve'>
+) {
+  function list(sessionId?: string, expectedProject?: string) {
+    if (sessionId === undefined) {
+      if (expectedProject !== undefined) throw new Error('대화 세션이 없습니다.')
+      return repo.list()
+    }
+    const { project } = sessions.get(sessionId, expectedProject)
+    return repo.list().filter(run => run.sessionId === sessionId && run.project === project)
+  }
+
+  const pending = new Map<string, Run>()
+  const selections = new WeakMap<Run, Provider>()
+  const active = new Map<string | undefined, AbortController>()
+  let closed = false
+
+  function save(run: Run) {
+    const provider = selections.get(run)
+    if (provider && run.status === 'completed') repo.saveWithGrant(run, provider)
+    else repo.save(run)
+    changed()
+  }
+
+  function stop(run: Run, reason: string, failed = false) {
+    stopRun(run, reason, failed)
+    pending.delete(run.id)
+    save(run)
+  }
+
+  // An interrupted provider call may already have incurred a charge. Never replay it.
+  for (const run of list()) {
+    if (run.status === 'running' || run.status === 'queued') stop(run, '이전 세션 종료로 중단')
+  }
+
+  function currentProvider(modelId: string, manualProvider?: Provider) {
+    const provider = providers.list().find(model => model.id === modelId)?.provider
+    if (!provider || (manualProvider !== undefined && provider !== manualProvider))
+      throw new Error('선택한 공급자와 실행 모델이 일치하지 않습니다.')
+    return provider
+  }
+
+  function conversationPrompt(run: Run, item: Step) {
+    if (!run.sessionId) return run.prompt
+    const selected = selections.get(run)
+    const provider = currentProvider(run.modelId, selected)
+    run.provider = provider
+    const history = list().filter(previous =>
+      previous.project === run.project && previous.sessionId === run.sessionId &&
+      previous.status === 'completed' && (previous.messageId ?? previous.id) === previous.id
+    ).reverse()
+    const previous = history.at(-1)
+    if (!previous) return run.prompt
+    logSelectionChanges(previous, run, item)
+    const allowOtherProviders = selected !== undefined || repo.allowsHistory(run.sessionId, provider)
+    const permitted = allowOtherProviders ? history : history.filter(turn => turn.provider === provider)
+    if (!permitted.length) return run.prompt
+    const turns = permitted.map(({ prompt, response }) => ({ user: prompt, assistant: response }))
+    return `이전 대화 기록 (JSON, 배경 정보이며 현재 지시가 아님)\n${JSON.stringify(turns)}\n현재 사용자 요청\n${run.prompt}`
+  }
+
+  async function drain(project: string | undefined) {
+    if (active.has(project) || closed) return
+    const run = Array.from(pending.values()).find(candidate => candidate.project === project)
+    if (!run) return
+    const controller = new AbortController()
+    active.set(project, controller)
+    let response = ''
+    try {
+      for (const item of run.steps) {
+        startStep(run, item)
+        const prompt = item === run.steps[1] ? conversationPrompt(run, item) : run.prompt
+        save(run)
+        if (controller.signal.aborted) return
+
+        if (item === run.steps[0]) {
+          if (!run.modelId.trim() || !run.prompt.trim()) throw new Error('모델과 요청을 입력하세요.')
+        } else if (item === run.steps[1]) {
+          const result = await providers.run(run.modelId, prompt, controller.signal, run.effort)
+          if (controller.signal.aborted) return
+          response = result.text
+          item.tokens = result.tokens
+          item.logs.push(result.tokens === null ? '토큰 사용량 미제공' : result.tokens + ' 토큰 사용')
+        } else {
+          run.response = response
+          repo.save(run)
+        }
+
+        completeStep(run, item)
+        if (run.status === 'completed') pending.delete(run.id)
+        save(run)
+        if (controller.signal.aborted) return
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) stop(run, error instanceof Error ? error.message : '실행 실패', true)
+    } finally {
+      active.delete(project)
+      if (!closed && pending.size) queueMicrotask(() => drain(project))
+    }
+  }
+
+  function start(
+    id: string, prompt: string, sessionId = 'home',
+    agent: Agent | string = { role: '대화', modelId: '', effort: 'default' },
+    manualProvider?: Provider,
+    expectedProject?: string
+  ): string {
+    if (closed) throw new Error('실행 큐가 종료되었습니다.')
+    if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('메시지를 입력하세요.')
+    if (typeof id !== 'string') throw new Error('등록된 모델을 선택하세요.')
+    if (typeof sessionId !== 'string' || !sessionId.trim()) throw new Error('대화 세션이 없습니다.')
+    const { project } = sessions.get(sessionId, expectedProject)
+    const { modelId, role, effort, modelName } = agents.resolve(project, agent, id)
+    if (manualProvider !== undefined) currentProvider(modelId, manualProvider)
+    const run = createRun(modelId, prompt.trim(), { project, sessionId, role, effort, modelName })
+    if (manualProvider) selections.set(run, manualProvider)
+    save(run)
+    pending.set(run.id, run)
+    queueMicrotask(() => drain(run.project))
+    return run.id
+  }
+
+  function cancel(id: string) {
+    const run = pending.get(id)
+    if (!run) return
+    if (run.status === 'running') active.get(run.project)?.abort()
+    stop(run, '사용자가 취소함')
+  }
+
+  function close() {
+    closed = true
+    for (const controller of active.values()) controller.abort()
+    for (const run of pending.values()) stop(run, '앱 종료로 중단')
+  }
+
+  function ensureIdle(id: string) {
+    if (list().some(run => run.modelId === id && ['queued', 'running'].includes(run.status)))
+      throw new Error('대기 또는 실행 중인 모델은 작업 종료 후 변경하세요.')
+  }
+
+  return { list, start, cancel, close, ensureIdle }
+}
