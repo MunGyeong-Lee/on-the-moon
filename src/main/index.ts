@@ -1,3 +1,4 @@
+import { createReviewRepository } from './modules/orchestration/repository/reviewRepository'
 import { app, BrowserWindow, dialog, session } from 'electron'
 import { join } from 'node:path'
 import { createAppState, openStorage } from './infrastructure/database/storage'
@@ -75,7 +76,11 @@ else {
     const unregisterInbox = registerInbox(createInboxRepository(db), id => {
       if (!win.isDestroyed()) win.webContents.send('orchestration:report', id)
     })
-    const runs = createRuns(createExecutionRepository(db), providers, changed, sessions, agents, decisions, metrics, budget)
+    const runs = createRuns(createExecutionRepository(db), providers, changed, sessions, agents, decisions, metrics, budget, {
+      repository: createReviewRepository(db),
+      directory: join(app.getPath('userData'), 'isolated-work'),
+      workspace: project => projects.resolveWorkspace(project, '.')
+    })
     app.once('before-quit', () => {
       unregisterInbox()
       runs.close()

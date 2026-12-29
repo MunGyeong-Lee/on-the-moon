@@ -1,6 +1,6 @@
 import type { createProjects } from '../../project/service/projectService'
 import type { Assignment } from '../../orchestration/dto/task'
-import { createLocalTasks, createOrchestration } from '../../orchestration/service/orchestrationService'
+import { type ReviewStorage, createLocalTasks, createOrchestration } from '../../orchestration/service/orchestrationService'
 import type { RequestContext } from '../../orchestration/dto/task'
 import type { createBudget } from '../../budget/service/budgetService'
 import type { createMetrics } from '../../metrics/service/metricsService'
@@ -27,7 +27,8 @@ export function createRuns(
   agents: Pick<ReturnType<typeof createAgents>, 'resolve'>,
   decisions: ReturnType<typeof createDecisionService> & Partial<Pick<DecisionStore, 'receive' | 'claimContinuation' | 'checkContinuation'>> = createDecisionService(),
   metrics?: Pick<ReturnType<typeof createMetrics>, 'record'>,
-  budget?: Pick<ReturnType<typeof createBudget>, 'check'>
+  budget?: Pick<ReturnType<typeof createBudget>, 'check'>,
+  reviews?: ReviewStorage
 ) {
   function list(sessionId?: string, expectedProject?: string) {
     if (sessionId === undefined) {
@@ -278,9 +279,14 @@ export function createRuns(
       throw new Error('대기 또는 실행 중인 모델은 작업 종료 후 변경하세요.')
   }
 
-  const localTasks = createLocalTasks()
+  const localTasks = createLocalTasks(reviews)
+  const limit = () => reviews?.repository.limit() ?? 3
+  function setLimit(value: number) {
+    if (!reviews) throw new Error('실행 설정 저장소가 없습니다.')
+    reviews.repository.setLimit(value)
+  }
 
-  function coordinate(ports: Parameters<typeof createOrchestration>[0], limit = 3, local?: {
+  function coordinate(ports: Parameters<typeof createOrchestration>[0], parallelism: number | undefined = undefined, local?: {
     projects: Pick<ReturnType<typeof createProjects>, 'resolveWorkspace'>
     approve: (assignment: Assignment, directory: string) => Promise<boolean>
   }) {
@@ -342,8 +348,8 @@ export function createRuns(
         }
         save(run)
       }
-    }, limit)
+    }, parallelism ?? limit)
   }
 
-  return { coordinate, reviewChanges: localTasks.review, list, resumeBudget, recordSelection, listSelections, start, startAi, resumeAi, cancel, close, ensureIdle }
+  return { coordinate, limit, setLimit, finishReview: localTasks.finish, reviewChanges: localTasks.review, list, resumeBudget, recordSelection, listSelections, start, startAi, resumeAi, cancel, close, ensureIdle }
 }
