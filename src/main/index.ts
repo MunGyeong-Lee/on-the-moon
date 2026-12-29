@@ -15,6 +15,8 @@ import { createModelRepository } from './modules/model/repository/modelRepositor
 import { createProviders } from './modules/model/service/modelService'
 import { registerModelController } from './modules/model/controller/modelController'
 import { createExecutionRepository } from './modules/execution/repository/executionRepository'
+import { createInboxRepository } from './modules/orchestration/repository/inboxRepository'
+import { registerInbox } from './modules/orchestration/service/orchestrationService'
 import { createRuns } from './modules/execution/service/executionService'
 import { createBudget } from './modules/budget/service/budgetService'
 import { registerBudgetController } from './modules/budget/controller/budgetController'
@@ -70,8 +72,12 @@ else {
     const budget = createBudget(db, { list: taskUsage }, alert => {
       if (!win.isDestroyed()) win.webContents.send('budget:alert', alert)
     })
+    const unregisterInbox = registerInbox(createInboxRepository(db), id => {
+      if (!win.isDestroyed()) win.webContents.send('orchestration:report', id)
+    })
     const runs = createRuns(createExecutionRepository(db), providers, changed, sessions, agents, decisions, metrics, budget)
     app.once('before-quit', () => {
+      unregisterInbox()
       runs.close()
       db.close()
     })
