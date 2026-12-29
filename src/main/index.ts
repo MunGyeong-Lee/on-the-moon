@@ -84,7 +84,7 @@ else {
       workspace: project => projects.resolveWorkspace(project, '.')
     })
     const shutdown = new AbortController()
-    const edit = createCodingService(runs, projects, providers.list, budget, metrics, decisions, shutdown.signal)
+    const edit = createCodingService(runs, projects, providers.list, budget, metrics, decisions, shutdown.signal, providers.run)
     let drained = false
     app.on('before-quit', event => {
       if (drained) return
