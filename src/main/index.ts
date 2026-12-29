@@ -81,7 +81,18 @@ else {
     registerModelController(handle, providers, changed)
     registerDecisionController(handle, decisions, changed)
     registerExecutionController(handle, runs)
-    registerBudgetController(handle, budget, runs.resumeBudget, changed)
+    function originalTask(project: string | null, id: string) {
+      if (!id) return id
+      const run = runs.list().find(candidate => candidate.id === id)
+      if (run && project !== null && run.project !== project) throw new Error('다른 프로젝트의 작업입니다.')
+      return run?.messageId ?? id
+    }
+    registerBudgetController(handle, {
+      ...budget,
+      save: limit => budget.save(limit.runId
+        ? { ...limit, runId: originalTask(limit.project, limit.runId) } : limit),
+      summary: (project, id, now) => budget.summary(project, originalTask(project, id), now)
+    }, runs.resumeBudget, changed)
     win.once('ready-to-show', () => win.show())
     if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) {
       await win.loadURL(process.env.ELECTRON_RENDERER_URL)
