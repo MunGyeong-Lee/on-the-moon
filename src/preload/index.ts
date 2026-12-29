@@ -2,6 +2,10 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { BudgetAlert, Moon } from '../shared'
 
 const moon: Moon = {
+  workspace: {
+    get: project => ipcRenderer.invoke('workspace:get', project),
+    choose: project => ipcRenderer.invoke('workspace:choose', project)
+  },
   budget: {
     list: () => ipcRenderer.invoke('budget:list'),
     save: limit => ipcRenderer.invoke('budget:save', limit),
