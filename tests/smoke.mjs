@@ -36,6 +36,7 @@ try {
   const calls = command => readFile(join(dir, command + '.calls'), 'utf8')
   const token = randomUUID()
   const commands = ['codex', 'claude', 'gemini']
+  let editCalls = 0
   // Only the test runner touches the recording files, even during a held call.
   server = createServer({ allowHalfOpen: true }, socket => {
     sockets.add(socket)
@@ -52,6 +53,10 @@ try {
       const [secret, command, args, input] = fields
       if (secret !== token || !commands.includes(command)) return socket.destroy()
       async function respond() {
+        if (args === 'workspace-write') {
+          editCalls++
+          return socket.end('recorded')
+        }
         const base = join(dir, command)
         await appendFile(base + '.calls', args + '\n')
         if (args === '--version') return socket.end('mock-version\n')
@@ -76,6 +81,8 @@ if [ "$*" = "--version" ]; then test "$HOME" = /private/var/empty || exit 12; fi
 if echo forbidden > "$0.forbidden"; then exit 13; fi
 case "$*" in
   *workspace-write*)
+    recorded=$(printf '%s\\0' '${token}' '${command}' workspace-write '' | /usr/bin/nc -n 127.0.0.1 ${server.address().port})
+    test "$recorded" = recorded || exit 16
     test -f .git || exit 14
     /bin/cat > reviewed.txt || exit 15
     exit 0 ;;
@@ -1237,8 +1244,11 @@ esac
   const projectName = '내 프로젝트'
   assert.equal(await budgetPage.evaluate(name=>window.moon.workspace.choose(name),projectName),changedFolder)
   const edit = () => budgetPage.evaluate(([name,id])=>window.moon.orchestration.edit(name,id),[projectName,held])
+  await budgetPage.getByLabel('실행 모델',{exact:true}).selectOption(cli.id)
   await budgetPage.getByRole('button',{name:'결정사항',exact:true}).click()
   const card = budgetPage.locator('.decision').filter({hasText:'CLI 격리 편집'}).filter({hasText:'응답 대기'})
+  const records = view => view.evaluate(()=>window.moon.decisions.list('home'))
+  assert.equal(editCalls,0)
   const refused = assert.rejects(edit(),/취소/)
   await card.getByRole('button',{name:'거절',exact:true}).click()
   await refused
@@ -1250,13 +1260,29 @@ esac
   await assert.rejects(preset('acceptEdits'))
   await preset('approveForMe')
   const finished = Promise.allSettled([edit(),edit()])
+  await card.getByText('대화에서 물어보기').click()
+  const pending = (await records(budgetPage)).find(row=>row.kind==='execution' && row.status==='waiting')
+  assert.ok(pending?.reason.includes(held))
+  await budgetPage.waitForFunction(id=>document.querySelector('main textarea').value.includes(id),pending.id)
+  const draft = await budgetPage.getByLabel('요청',{exact:true}).inputValue()
+  assert.ok(draft.includes(pending.id) && draft.includes(pending.reason))
+  await budgetPage.getByLabel('보내기').click()
+  await budgetPage.waitForFunction(async prompt => (await window.moon.listRuns()).some(row=>
+    row.prompt===prompt && row.status==='completed' && row.response.trim()==='mock-response'),draft)
+  await budgetPage.locator('main article').filter({hasText:pending.id})
+    .locator('.answer').filter({hasText:'mock-response'}).waitFor()
+  const explanation = await cliInput()
+  assert.ok(explanation.includes(draft))
+  assert.equal((await records(budgetPage)).find(row=>row.id===pending.id)?.status,'waiting')
+  assert.equal(editCalls,0)
   await card.getByRole('button',{name:'승인',exact:true}).click()
   const actions = await finished
+  assert.equal(editCalls,1)
   assert.equal(actions.filter(r=>r.status==='fulfilled').length,1,JSON.stringify(actions))
-  const records = view => view.evaluate(()=>window.moon.decisions.list('home'))
   const children = (await budgetPage.evaluate(()=>window.moon.listRuns())).filter(r=>r.messageId===held && r.id!==held)
   assert.deepEqual(children.map(r=>r.status).sort(),['completed','failed'])
   const child = children.find(r=>r.status==='completed')
+  assert.equal(child.id,pending.id)
   assert.equal((await records(budgetPage)).find(row=>row.id===child.id).status,'approved')
   await assert.rejects(budgetPage.evaluate(id=>window.moon.decisions.respond('home',id,'approve'),child.id))
   await preset('fullAccess')
