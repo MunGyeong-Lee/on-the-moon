@@ -81,11 +81,12 @@ else {
     const unregisterInbox = registerInbox(createInboxRepository(db), id => {
       if (!win.isDestroyed()) win.webContents.send('orchestration:report', id)
     })
+    const context = createContextService(db)
     const runs = createRuns(createExecutionRepository(db), providers, changed, sessions, agents, decisions, metrics, budget, {
       repository: createReviewRepository(db),
       directory: join(app.getPath('userData'), 'isolated-work'),
       workspace: project => projects.resolveWorkspace(project, '.')
-    }, true)
+    }, true, context)
     const shutdown = new AbortController()
     const edit = createCodingService(runs, projects, providers.list, budget, metrics, decisions, shutdown.signal, providers.run)
     runs.connectTasks(edit.dispatch)
@@ -116,7 +117,7 @@ else {
     registerModelController(handle, providers, changed)
     registerDecisionController(handle, decisions, changed)
     registerExecutionController(handle, runs)
-    registerContextController(handle, createContextService(db), sessions, runs)
+    registerContextController(handle, context, sessions, runs)
     registerOrchestrationController(handle, runs, edit)
     function originalTask(project: string | null, id: string) {
       if (!id) return id
