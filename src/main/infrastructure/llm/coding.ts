@@ -1,0 +1,135 @@
+import { spawn } from 'node:child_process'
+import { access, constants, lstat, readFile, readdir, realpath } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
+import { reopen } from '../git/worktrees'
+import type { Model } from '../../modules/model/dto/model'
+
+const profile = `(version 1)
+(deny default)
+(allow process-fork sysctl-read mach-lookup network-outbound)
+(allow file-read-metadata (literal "/private") (literal "/private/var") (subpath "/private/var/empty") (literal "/Users") (literal (param "HOME")))
+(allow file-read-metadata (literal "/opt") (literal "/opt/homebrew") (literal "/opt/homebrew/lib")
+  (literal "/opt/homebrew/lib/node_modules") (literal "/opt/homebrew/lib/node_modules/@google")
+  (literal "/opt/homebrew/lib/node_modules/@google/gemini-cli"))
+(allow process-exec file-read* (literal (param "CLI")) (literal (param "NODE"))
+  (subpath "/bin") (subpath "/usr/bin") (subpath "/usr/lib") (subpath "/System/Library"))
+(allow file-read* (literal "/") (literal "/dev/null") (literal "/dev/urandom")
+  (regex #"^/(opt/homebrew|usr/local)/opt/[^/]+(/lib/[^/]+[.]dylib)?$")
+  (literal "/opt/homebrew/etc/openssl@3/openssl.cnf") (literal "/usr/local/etc/openssl@3/openssl.cnf")
+  (regex #"^/(opt/homebrew|usr/local)/Cellar/[^/]+/[^/]+/lib/[^/]+[.]dylib$")
+  (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf")
+  (subpath "/usr/share/icu") (subpath "/usr/share/zoneinfo")
+  (literal (param "AUTH")))`
+
+const editing = `(allow file-read* process-exec (subpath (param "WORK")))
+(allow file-write* (subpath (param "WORK")))
+(deny file-write* (literal (param "WORK")) (regex #"/[.][Gg][Ii][Tt](/|$)"))`
+
+async function executable(name: string, directories: string[]) {
+  for (const directory of directories) {
+    try {
+      const file = await realpath(join(directory, name))
+      await access(file, constants.X_OK)
+      if ((await lstat(file)).isFile()) return file
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
+    }
+  }
+  throw Object.assign(new Error(name + ' CLI 실행 파일을 찾을 수 없습니다.'), { code: 'ENOENT' })
+}
+
+async function sandbox(command: string, work?: string, versionOnly = false) {
+  // A version probe never needs a login. Gemini's shared profile is not approved.
+  const anonymous = versionOnly || command === 'gemini'
+  const HOME = anonymous ? '/private/var/empty' : homedir()
+  const auth = new Map([['codex', '.codex/auth.json'], ['claude', '.claude/.credentials.json'],
+    ['gemini', '.gemini/oauth_creds.json']]).get(command)
+  if (process.platform !== 'darwin' || !auth) throw new Error('지원하지 않는 CLI입니다.')
+  const directories = (process.env.PATH ?? '').split(delimiter).filter(isAbsolute)
+  const cli = await executable(command, directories)
+  const node = await executable('node', directories).catch(() => '/usr/bin/false')
+  const args = ['-D', 'HOME=' + HOME, '-D', 'CLI=' + cli, '-D', 'NODE=' + node, '-D', 'AUTH=' + (anonymous ? '/dev/null' : join(HOME, auth))]
+  let rules = profile
+  if (command === 'gemini' && cli.endsWith('/@google/gemini-cli/bundle/gemini.js')) {
+    args.push('-D', 'BUNDLE=' + dirname(cli))
+    rules += '\n(allow file-read* (subpath (param "BUNDLE")))'
+  }
+  if (work) {
+    args.push('-D', 'WORK=' + work)
+    rules += '\n' + editing
+  }
+  args.push('-p', rules, cli)
+  const env: NodeJS.ProcessEnv = { PATH: dirname(node) + ':/usr/bin:/bin', HOME, LANG: 'en_US.UTF-8' }
+  return { file: '/usr/bin/sandbox-exec', args, env, cwd: work ?? '/' }
+}
+
+export async function readOnlySandbox(command: string, versionOnly = false) {
+  return sandbox(command, undefined, versionOnly)
+}
+
+async function checkFiles(directory: string) {
+  for (const name of await readdir(directory)) {
+    const file = join(directory, name)
+    const stat = await lstat(file)
+    if (stat.isDirectory()) await checkFiles(file)
+    else if (!stat.isFile() || stat.nlink !== 1) throw new Error('링크 또는 특수 파일이 있는 작업 폴더입니다.')
+  }
+}
+
+async function validate(cwd: string) {
+  const invalid = new Error('격리 작업 폴더를 확인할 수 없습니다.')
+  const marker = join(cwd, '.git')
+  if (await realpath(cwd) !== cwd || !(await lstat(marker)).isFile()) throw invalid
+  const admin = /^gitdir: (\/[^\n]+)\n?$/.exec(await readFile(marker, 'utf8'))?.[1]
+  if (!admin || await realpath(admin) !== admin) throw invalid
+  const owner = join(admin, 'moon-owner')
+  if (!(await lstat(owner)).isFile()) throw invalid
+  const identity = JSON.parse(await readFile(owner, 'utf8'))
+  if (!Array.isArray(identity) || identity[1] !== cwd || typeof identity[0] !== 'string' ||
+      typeof identity[2] !== 'string') throw invalid
+  await reopen(identity[0], cwd, identity[2], dirname(dirname(cwd)))
+  await checkFiles(cwd)
+}
+
+// The caller binds the approved request to this project's worktree before invoking us.
+export async function runCoding(model: Model, cwd: string, prompt: string, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted()
+  const name = model.model
+  const commands = {
+    openai: ['codex', 'exec', '--ephemeral', '--sandbox', 'workspace-write', '-m', name, '-'],
+    anthropic: ['claude', '-p', '--no-session-persistence', '--tools', 'Read,Edit,Write', '--model', name],
+    gemini: ['gemini', '--approval-mode', 'default', '-m', name, '-p', 'Follow the request on stdin.']
+  }
+  if (process.platform !== 'darwin' || model.mode !== 'cli' || !Object.hasOwn(commands, model.provider) ||
+      !name.trim() || name.startsWith('-')) throw new Error('지원하지 않는 편집 요청입니다.')
+  await validate(cwd)
+  signal.throwIfAborted()
+  const [command, ...options] = commands[model.provider]
+  const launch = await sandbox(command, cwd)
+  signal.throwIfAborted()
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(launch.file, [...launch.args, ...options], {
+      cwd, detached: true, env: launch.env, stdio: ['pipe', 'ignore', 'ignore']
+    })
+    const failure = new Error('격리된 CLI 편집에 실패했습니다.')
+    const stop = () => {
+      if (child.pid) {
+        try { process.kill(-child.pid, 'SIGKILL') } catch { /* Process group already exited. */ }
+      }
+    }
+    signal.addEventListener('abort', stop, { once: true })
+    child.once('error', () => reject(failure))
+    child.once('close', code => {
+      signal.removeEventListener('abort', stop)
+      stop()
+      if (signal.aborted) reject(signal.reason)
+      else if (code === 0) resolve()
+      else reject(failure)
+    })
+    child.stdin.on('error', stop)
+    child.stdin.end(prompt)
+  })
+  await validate(cwd)
+  signal.throwIfAborted()
+}
