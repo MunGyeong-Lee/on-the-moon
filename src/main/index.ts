@@ -15,6 +15,8 @@ import { createProviders } from './modules/model/service/modelService'
 import { registerModelController } from './modules/model/controller/modelController'
 import { createExecutionRepository } from './modules/execution/repository/executionRepository'
 import { createRuns } from './modules/execution/service/executionService'
+import { createMetrics } from './modules/metrics/service/metricsService'
+import { createMetricsRepository } from './modules/metrics/repository/metricsRepository'
 import { registerExecutionController } from './modules/execution/controller/executionController'
 
 import { createDecisionStore } from './modules/decision/service/decisionService'
@@ -53,7 +55,8 @@ else {
       if (!win.isDestroyed()) win.webContents.send('moon:changed')
     }
     const decisions = createDecisionStore(db, providers.list, changed)
-    const runs = createRuns(createExecutionRepository(db), providers, changed, sessions, agents, decisions)
+    const metrics = createMetrics(createMetricsRepository(db))
+    const runs = createRuns(createExecutionRepository(db), providers, changed, sessions, agents, decisions, metrics)
     app.once('before-quit', () => {
       runs.close()
       db.close()

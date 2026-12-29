@@ -1,3 +1,4 @@
+import type { createMetrics } from '../../metrics/service/metricsService'
 import type { DecisionRequest, DecisionResult } from '../../decision/dto/decision'
 import { randomUUID } from 'node:crypto'
 import { createDecisionService, type DecisionStore } from '../../decision/service/decisionService'
@@ -9,7 +10,7 @@ import type { createExecutionRepository } from '../repository/executionRepositor
 import { completeStep, createRun, logSelectionChanges, startStep, stop as stopRun } from '../domain/run'
 
 type Providers = {
-  list(): { id: string; provider: Provider }[]
+  list(): { id: string; provider: Provider; mode?: 'api' | 'cli' }[]
   run(id: string, prompt: string, signal: AbortSignal, effort?: Effort): Promise<{ text: string; tokens: number | null }>
 }
 
@@ -19,7 +20,8 @@ export function createRuns(
   changed: () => void,
   sessions: Pick<ReturnType<typeof createSessions>, 'get'>,
   agents: Pick<ReturnType<typeof createAgents>, 'resolve'>,
-  decisions: ReturnType<typeof createDecisionService> & Partial<Pick<DecisionStore, 'receive'>> = createDecisionService()
+  decisions: ReturnType<typeof createDecisionService> & Partial<Pick<DecisionStore, 'receive'>> = createDecisionService(),
+  metrics?: Pick<ReturnType<typeof createMetrics>, 'record'>
 ) {
   function list(sessionId?: string, expectedProject?: string) {
     if (sessionId === undefined) {
@@ -53,11 +55,11 @@ export function createRuns(
     if (run.status === 'running' || run.status === 'queued') stop(run, '이전 세션 종료로 중단')
   }
 
-  function currentProvider(modelId: string, manualProvider?: Provider) {
-    const provider = providers.list().find(model => model.id === modelId)?.provider
-    if (!provider || (manualProvider !== undefined && provider !== manualProvider))
+  function currentModel(modelId: string, manualProvider?: Provider) {
+    const model = providers.list().find(candidate => candidate.id === modelId)
+    if (!model || (manualProvider !== undefined && model.provider !== manualProvider))
       throw new Error('선택한 공급자와 실행 모델이 일치하지 않습니다.')
-    return provider
+    return model
   }
 
   function validateSelectionSession(sessionId: string, project: string) {
@@ -70,7 +72,7 @@ export function createRuns(
     validateSelectionSession(sessionId, project)
     if (typeof modelId !== 'string' || !modelId.trim()) throw new Error('등록된 모델을 선택하세요.')
     const { modelName } = agents.resolve(project, { role: '대화', modelId, effort: 'default' }, modelId)
-    const provider = currentProvider(modelId)
+    const { provider } = currentModel(modelId)
     const selection = { sessionId, project, modelId, modelName, provider, createdAt: Date.now() }
     repo.recordSelection(selection)
     return selection
@@ -81,10 +83,9 @@ export function createRuns(
     return repo.listSelections(sessionId, project)
   }
 
-  function conversationPrompt(run: Run, item: Step) {
+  function conversationPrompt(run: Run, item: Step, provider: Provider) {
     if (!run.sessionId) return run.prompt
     const selected = selections.get(run)
-    const provider = currentProvider(run.modelId, selected)
     run.provider = provider
     const history = list().filter(previous =>
       previous.project === run.project && previous.sessionId === run.sessionId &&
@@ -110,17 +111,32 @@ export function createRuns(
     try {
       for (const item of run.steps) {
         startStep(run, item)
-        const prompt = item === run.steps[1] ? conversationPrompt(run, item) : run.prompt
+        const model = item === run.steps[1] ? currentModel(run.modelId, selections.get(run)) : undefined
+        const prompt = model ? conversationPrompt(run, item, model.provider) : run.prompt
         save(run)
         if (controller.signal.aborted) return
 
         if (item === run.steps[0]) {
           if (!run.modelId.trim() || !run.prompt.trim()) throw new Error('모델과 요청을 입력하세요.')
-        } else if (item === run.steps[1]) {
+        } else if (model) {
+          if (metrics && (!model.mode || !run.project)) throw new Error('호출 정보가 없습니다.')
           const result = await providers.run(run.modelId, prompt, controller.signal, run.effort)
           if (controller.signal.aborted) return
           response = result.text
           item.tokens = result.tokens
+          if (metrics && run.project) {
+            try {
+              metrics.record({
+                callId: item.id, runId: run.id, project: run.project, modelId: run.modelId,
+                provider: model.provider, createdAt: item.startedAt ?? run.createdAt,
+                ...(model.mode === 'cli'
+                  ? { mode: 'cli' as const, tokens: null, subscriptionUnits: null }
+                  : { mode: 'api' as const, tokens: result.tokens, estimatedCostUsd: null })
+              })
+            } catch {
+              throw new Error('호출 사용량을 저장하지 못했습니다.')
+            }
+          }
           item.logs.push(result.tokens === null ? '토큰 사용량 미제공' : result.tokens + ' 토큰 사용')
         } else {
           run.response = response
@@ -152,7 +168,7 @@ export function createRuns(
     if (typeof sessionId !== 'string' || !sessionId.trim()) throw new Error('대화 세션이 없습니다.')
     const { project } = sessions.get(sessionId, expectedProject)
     const { modelId, role, effort, modelName } = agents.resolve(project, agent, id)
-    if (manualProvider !== undefined) currentProvider(modelId, manualProvider)
+    if (manualProvider !== undefined) currentModel(modelId, manualProvider)
     const run = createRun(modelId, prompt.trim(), { project, sessionId, role, effort, modelName })
     if (manualProvider) selections.set(run, manualProvider)
     save(run)

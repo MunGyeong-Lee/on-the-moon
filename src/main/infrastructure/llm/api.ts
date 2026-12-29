@@ -37,7 +37,9 @@ export async function api(m: Model, key: string, prompt: string, signal: AbortSi
       { model, temperature, max_tokens: maxTokens, messages,
         output_config: effort === 'default' ? undefined : { effort } })
     text = data.content.map((part: { type: string; text?: string }) => part.type === 'text' ? readText(part.text) : '').join('')
-    tokens = data.usage?.input_tokens + data.usage?.output_tokens
+    const { input_tokens: input, output_tokens: output } = data.usage ?? {}
+    tokens = Number.isSafeInteger(input) && input >= 0 && Number.isSafeInteger(output) && output >= 0
+      ? input + output : null
   } else {
     const data = await post('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent',
       { 'x-goog-api-key': key },

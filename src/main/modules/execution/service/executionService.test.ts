@@ -9,6 +9,10 @@ import { createProjects } from '../../project/service/projectService'
 import { createProjectRepository } from '../../project/repository/projectRepository'
 import { createSessions } from '../../conversation/service/conversationService'
 import { createConversationRepository } from '../../conversation/repository/conversationRepository'
+import { createProviders } from '../../model/service/modelService'
+import { createModelRepository } from '../../model/repository/modelRepository'
+import { createMetrics } from '../../metrics/service/metricsService'
+import { createMetricsRepository } from '../../metrics/repository/metricsRepository'
 import { createRuns } from './executionService'
 import { createExecutionRepository } from '../repository/executionRepository'
 
@@ -516,4 +520,71 @@ it('restores ordered selection snapshots without creating runs or granting histo
   expect(run).not.toHaveBeenCalled()
   expect(repo.allowsHistory('one', 'anthropic')).toBe(false)
   expect(repo.allowsHistory('one', 'openai')).toBe(false)
+})
+
+const execFile = vi.hoisted(() => vi.fn())
+vi.mock('node:child_process', () => ({ execFile }))
+vi.mock('electron', () => ({
+  safeStorage: {
+    isEncryptionAvailable: () => true,
+    getSelectedStorageBackend: () => 'mock',
+    encryptString: (value: string) => Buffer.from(value).reverse(),
+    decryptString: (value: Buffer) => value.reverse().toString()
+  }
+}))
+
+it('records API zero and missing CLI usage against their own calls without credentials', async ({ onTestFinished }) => {
+  const directory = mkdtempSync(join(tmpdir(), 'call-usage-'))
+  onTestFinished(() => rmSync(directory, { recursive: true, force: true }))
+  const path = join(directory, 'moon.db')
+  db = new DatabaseSync(path)
+  const providers = createProviders(createModelRepository(db), vi.fn())
+  const settings = { provider: 'openai' as const, model: 'model-1', temperature: 0.3, maxTokens: 321 }
+  const key = 'fixture-only'
+  const apiModel = providers.save({ ...settings, mode: 'api', apiKey: key })
+  const cliModel = providers.save({ ...settings, mode: 'cli' })
+  const request = vi.fn().mockResolvedValue({
+    ok: true, json: async () => ({
+      choices: [{ message: { content: 'ok ' + key } }], usage: { total_tokens: 0 }
+    })
+  })
+  vi.stubGlobal('fetch', request)
+  execFile.mockImplementationOnce((_command, _args, _options, done) => {
+    done(null, 'cli answer')
+    return {}
+  })
+  const metrics = createMetrics(createMetricsRepository(db))
+  const record = vi.spyOn(metrics, 'record')
+  const queue = createRuns(createExecutionRepository(db), providers, vi.fn(), sessions, {
+    resolve: (_project, _agent, modelId) => ({ role: '대화', modelId, modelName: settings.model, effort: 'default' })
+  }, undefined, metrics)
+  try {
+    const apiId = queue.start(apiModel.id, 'first')
+    const cliId = queue.start(cliModel.id, 'second')
+    await vi.waitFor(() => expect(queue.list().map(run => run.status)).toEqual(['completed', 'completed']))
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(execFile).toHaveBeenCalledTimes(1)
+    expect(record).toHaveBeenCalledTimes(2)
+    expect(JSON.stringify([record.mock.calls, queue.list()])).not.toContain(key)
+    queue.close()
+    db.close()
+    db = new DatabaseSync(path)
+    const restored = createMetrics(createMetricsRepository(db)).list()
+    const history = createExecutionRepository(db).list()
+    expect(restored).toHaveLength(2)
+    for (const [runId, modelId, mode, tokens] of [
+      [apiId, apiModel.id, 'api', 0], [cliId, cliModel.id, 'cli', null]
+    ] as const) {
+      const call = history.find(run => run.id === runId)!.steps[1]
+      expect(call.tokens).toBe(tokens)
+      expect(restored.find(row => row.callId === call.id)).toMatchObject({
+        runId, modelId, mode, tokens, project: 'A', provider: 'openai',
+        estimatedCostUsd: null, subscriptionUnits: null
+      })
+    }
+    expect(JSON.stringify(restored)).not.toContain(key)
+  } finally {
+    vi.unstubAllGlobals()
+    execFile.mockReset()
+  }
 })

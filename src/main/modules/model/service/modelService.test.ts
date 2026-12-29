@@ -364,3 +364,15 @@ it.each(['api', 'cli'] as const)('aborts %s checks and generation at the configu
     vi.useRealTimers()
   }
 })
+
+it.each([
+  [null, 4, null], [4, null, null], [undefined, 4, null], [4, undefined, null],
+  [-1, 4, null], [4, 1.5, null], [Number.MAX_SAFE_INTEGER, 1, null], [0, 0, 0]
+])('validates Anthropic input %s and output %s before summing', async (inputTokens, outputTokens, expected) => {
+  const { id } = providers.save({ ...input, provider: 'anthropic' })
+  request.mockResolvedValueOnce({ ok: true, json: async () => ({
+    content: [{ type: 'text', text: 'ok' }],
+    usage: { input_tokens: inputTokens, output_tokens: outputTokens }
+  }) })
+  expect(await providers.run(id, 'test', new AbortController().signal)).toEqual({ text: 'ok', tokens: expected })
+})
