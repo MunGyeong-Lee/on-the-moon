@@ -1,3 +1,4 @@
+import { Workspace } from './Workspace'
 import { Budget } from './Budget'
 import { supportedEfforts } from '../main/modules/model/domain/settings'
 import { Agents, initialAgent } from './Agents'
@@ -186,6 +187,7 @@ function App(){
           else setError('새 프로젝트 이름을 입력하세요.')
         }}><input autoFocus required name="project" maxLength={60} placeholder="이름 입력 후 Enter" aria-label="프로젝트 이름"/></form>}
         {projects.map(name=><button key={name} className={name===project?'active':''} onClick={()=>open(sessions.find(s=>s.project===name)!.id)}><Folder/>{name}</button>)}
+        {ready && <Workspace key={project} project={project}/>}
         <div className="sectionTitle">대화 세션<button aria-label="새 대화" onClick={()=>add(project)}><SquarePen/></button></div>
         {sessions.filter(s=>s.project===project).map(s=><button key={s.id} className={current===s.id?'active':''} onClick={()=>open(s.id)}><MessageSquare/>{title(s)}</button>)}
       </div>

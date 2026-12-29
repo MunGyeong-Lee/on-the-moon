@@ -42,6 +42,37 @@ echo mock-response
 `, { mode: 0o700 })
   const page = await open()
   assert.equal(await app.evaluate(({ app }) => app.getPath('userData')), dir)
+  const firstFolder = await mkdtemp(join(dir, '첫 폴더-'))
+  const changedFolder = await mkdtemp(join(dir, '변경 폴더-'))
+  const otherFolder = await mkdtemp(join(dir, '다른 폴더-'))
+  const workspace = view => view.getByRole('region', { name: '작업 폴더' })
+  const expectFolder = async (view, path) => {
+    const panel = view.locator('section[aria-label="작업 폴더"][aria-busy="false"]')
+    await panel.getByText(path, { exact: true }).waitFor()
+    assert.equal(await panel.getByRole('alert').count(), 0)
+  }
+  await app.evaluate(({ dialog }, paths) => {
+    globalThis.folderDialogs = { picks: [], confirmations: [] }
+    dialog.showOpenDialog = async options => {
+      globalThis.folderDialogs.picks.push(options.properties)
+      const path = paths.shift()
+      return { canceled: !path, filePaths: path ? [path] : [] }
+    }
+    dialog.showMessageBox = async options => {
+      const count = globalThis.folderDialogs.confirmations.push(options.detail)
+      return { response: options.buttons.indexOf(count === 1 ? '취소' : '변경') }
+    }
+  }, [null, firstFolder, changedFolder, changedFolder, otherFolder])
+  const chooseFolder = async (action, expected) => {
+    await workspace(page).getByRole('button', { name: action }).click()
+    await expectFolder(page, expected)
+  }
+  await expectFolder(page, '미지정')
+  await chooseFolder('폴더 선택', '미지정')
+  await chooseFolder('폴더 선택', firstFolder)
+  await chooseFolder('폴더 변경', firstFolder)
+  assert.equal(await page.evaluate(() => window.moon.workspace.get('내 프로젝트')), firstFolder)
+  await chooseFolder('폴더 변경', changedFolder)
   const model = await page.evaluate(() => window.moon.saveModel({
     provider: 'openai', mode: 'cli', model: 'mock-test', temperature: 0.5, maxTokens: 200
   }))
@@ -168,8 +199,18 @@ echo mock-response
   await page.getByLabel('프로젝트 이름').fill('새 프로젝트')
   await page.getByLabel('프로젝트 이름').press('Enter')
   await page.locator('main header').getByText('새 프로젝트').waitFor()
+  await expectFolder(page, '미지정')
+  await chooseFolder('폴더 선택', otherFolder)
+  const dialogs = await app.evaluate(() => globalThis.folderDialogs)
+  assert.equal(dialogs.picks.length, 5)
+  assert.ok(dialogs.picks.every(properties => properties.includes('openDirectory')))
+  assert.equal(dialogs.confirmations.length, 2)
+  for (const detail of dialogs.confirmations) {
+    assert.ok(detail.includes(firstFolder) && detail.includes(changedFolder))
+  }
   assert.equal(await page.locator('aside option').count(),0)
   await page.getByRole('button',{name:'내 프로젝트',exact:true}).click()
+  await expectFolder(page, changedFolder)
   await page.locator('.sidebar').getByText('테스트 요청',{exact:true}).click()
   await page.locator('main .answer').filter({hasText:'second-response'}).waitFor()
   if (process.env.MOON_SCREENSHOT) await page.screenshot({ path: process.env.MOON_SCREENSHOT })
@@ -249,6 +290,8 @@ echo mock-response
     fixture.prepare("UPDATE runs SET snapshot=json_set(snapshot,'$.contextPercent',35,'$.estimatedCostUsd',0) WHERE id<>?").run(id)
   } finally { fixture.close() }
   let again = await open()
+  await expectFolder(again, changedFolder)
+  assert.equal(await again.evaluate(() => window.moon.workspace.get('새 프로젝트')), otherFolder)
   {
     await again.getByRole('button', {name:'예산 설정'}).click()
     const panel = again.getByRole('dialog', {name:'예산 설정'})
