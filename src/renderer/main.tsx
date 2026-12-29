@@ -50,6 +50,15 @@ function App(){
   const projects=[...new Set(sessions.map(s=>s.project))]
   const belongs=(r:Run)=>r.sessionId??owners[r.id]??'home'
   const runs=history.filter(r=>belongs(r)===current)
+  const [resuming,setResuming]=useState<string|null>(null)
+  async function resume(item:Run){
+    if(resuming || item.resumeState!=='ready')return
+    setResuming(item.id)
+    setError('')
+    try{await api.resumeRun(item.id,current,project)}
+    catch(e){setError(errorText(e))}
+    finally{setResuming(null)}
+  }
   const conversations=history.filter(isOriginal)
   const chatRuns=conversations.filter(r=>belongs(r)===current)
   const projectRuns=history.filter(r=>r.project===project || (!r.project && sessions.some(s=>s.project===project && belongs(r)===s.id)))
@@ -207,9 +216,16 @@ function App(){
           <div className="prompt">{r.prompt}</div>
           <div className="row"><MoonStar/><strong>{r.role??"대화"} · {r.modelName??models.find(m=>m.id===r.modelId)?.model??'삭제된 모델'}</strong>
           <button className="push" onClick={()=>{pick(r.id);showFlow(v=>v+1)}} aria-label="실행 상세 선택"><Badge status={r.status}/></button>
-          {active(r)&&<button onClick={()=>api.cancelRun(r.id).catch(e=>setError(errorText(e)))}><Square/>취소</button>}</div>
-          <div className="answer">{r.response||(active(r)?'응답을 기다리고 있습니다…':'응답이 없습니다.')}</div>
+          {!r.resumeState&&active(r)&&<button onClick={()=>api.cancelRun(r.id).catch(e=>setError(errorText(e)))}><Square/>취소</button>}</div>
+          <div className="answer">{r.response||(r.resumeState?'중단된 작업입니다.':active(r)?'응답을 기다리고 있습니다…':'응답이 없습니다.')}</div>
         </article>)}
+        {runs.filter(r=>r.resumeState && (!r.project||r.project===project)).map(r=>
+          <section key={r.id} aria-label="미완료 작업">
+            <strong>{isOriginal(r)?r.prompt:`하위 실행 · ${r.id}`}</strong>
+            {r.resumeState==='ready'
+              ? <button disabled={resuming!==null} onClick={()=>resume(r)}>작업 재개</button>
+              : <p>호출 여부와 실행 기록을 검토하세요. 중복 호출 방지를 위해 재개가 제한됩니다.</p>}
+          </section>)}
         <div ref={bottom}/>
       </div>
       {error&&<div role="alert" className="row danger">{error}<button onClick={()=>setError('')} aria-label="오류 닫기"><X/></button></div>}
