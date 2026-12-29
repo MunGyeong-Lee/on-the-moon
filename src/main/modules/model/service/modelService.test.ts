@@ -7,6 +7,9 @@ import type { ModelInput } from '../dto/model'
 
 const mocks = vi.hoisted(() => ({ execFile: vi.fn() }))
 vi.mock('node:child_process', () => ({ execFile: mocks.execFile }))
+vi.mock('../../../infrastructure/llm/coding', () => ({
+  readOnlySandbox: async (command: string) => ({ file: command, args: [], cwd: '/', env: {} })
+}))
 let db: DatabaseSync
 let providers: ReturnType<typeof createProviders>
 const request = vi.fn()
@@ -207,7 +210,7 @@ it.each(['cli'] as const)('aborts %s checks and generation at the configured dea
           return {}
         })
         const result = expect(providers.test(id, generate)).rejects.toThrow(/시간이 초과/)
-        vi.advanceTimersByTime((timeoutSeconds ?? 120) * 1000 - 1)
+        await vi.advanceTimersByTimeAsync((timeoutSeconds ?? 120) * 1000 - 1)
         expect(signal.aborted).toBe(false)
         vi.advanceTimersByTime(1)
         expect(signal.aborted).toBe(true)
