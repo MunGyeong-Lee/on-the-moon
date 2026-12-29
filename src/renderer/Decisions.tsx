@@ -1,0 +1,143 @@
+import { useEffect, useRef, useState } from 'react'
+import type { DecisionRecord, DecisionSettings, Model, PermissionPreset, Provider } from '../shared'
+import { label } from './Models'
+
+export type DecisionContext = {
+  sessionId:string
+  project:string
+  provider?:Provider
+  ask:(question:string)=>void
+}
+const agents = {anthropic:'Claude',openai:'Codex',gemini:'Gemini'}
+const presets:Record<Provider,PermissionPreset[]> = {
+  anthropic:['ask','acceptEdits','approveForMe','fullAccess'],
+  openai:['ask','approveForMe','fullAccess'],
+  gemini:['ask','fullAccess']
+}
+const names = {ask:'Ask for approval',acceptEdits:'Accept edits',approveForMe:'Approve for me',fullAccess:'Full access'}
+const kinds = {execution:'실행 승인',decision:'AI 결정',model:'모델 변경',configure:'모델 설정 필요'}
+const states = {waiting:'응답 대기',automatic:'자동 결정',approved:'승인됨',rejected:'거절됨'}
+const api=window.moon.decisions
+
+export function useDecisions(sessionId:string){
+  const [records,setRecords]=useState<DecisionRecord[]>([])
+  const [error,setError]=useState('')
+  const [loaded,setLoaded]=useState(false)
+  useEffect(()=>{
+    let version=0
+    async function refresh(){
+      const ticket=++version
+      try{
+        const rows=await api.list(sessionId)
+        if(ticket!==version)return
+        setRecords(rows.filter(row=>row.sessionId===sessionId))
+        setError('')
+      }catch{
+        if(ticket===version)setError('결정 내역을 불러오지 못했습니다.')
+      }finally{
+        if(ticket===version)setLoaded(true)
+      }
+    }
+    const off=window.moon.onChanged(refresh)
+    void refresh()
+    return ()=>{version++;off()}
+  },[sessionId])
+  return {records,error,loaded}
+}
+
+function Settings({project,models,provider}:{project:string;models:Model[];provider?:Provider}){
+  const [value,setValue]=useState<DecisionSettings>()
+  const [saving,setSaving]=useState(false)
+  const [notice,setNotice]=useState('')
+  useEffect(()=>{
+    let active=true
+    api.settings(project).then(settings=>{
+      if(active)setValue(settings)
+    }).catch(()=>{if(active)setNotice('프로젝트 설정을 불러오지 못했습니다.')})
+    return ()=>{active=false}
+  },[project])
+  if(!value)return <p role="status">{notice||'설정을 불러오는 중…'}</p>
+  const allowed=models.filter(model=>value.allowedModelIds.includes(model.id)).map(model=>model.id)
+  function change(next:DecisionSettings){
+    setValue(next)
+    setNotice('저장 전')
+  }
+  return <details className="decisionSettings">
+    <summary>프로젝트 설정 · Self Drive {value.selfDrive?'ON':'OFF'}{notice==='저장 전'?' *':''}</summary>
+    <fieldset disabled={saving}>
+      <legend>{project}</legend>
+      <label><input type="checkbox" checked={value.selfDrive} onChange={event=>change({...value,selfDrive:event.target.checked})}/> Self Drive</label>
+      <small>OFF에서는 AI가 결정할 때마다 질문합니다. ON에서는 허용 모델 중 요구 난이도를 충족하는 최저 예상 비용 모델을 선택합니다. 능력이나 가격 정보가 부족한 모델은 제외합니다.</small>
+      <strong>허용 모델</strong>
+      {models.map(model=><label key={model.id}><input type="checkbox" checked={allowed.includes(model.id)}
+        onChange={event=>change({...value,allowedModelIds:event.target.checked?[...allowed,model.id]:allowed.filter(id=>id!==model.id)})}/> {label(model)}</label>)}
+      {value.selfDrive && !allowed.length && <p role="status">자동 모델 선택이 중단됩니다. {models.length?'허용 모델을 선택하세요.':'모델 설정에서 모델을 먼저 추가하세요.'}</p>}
+      <small>다른 공급자에 대한 대화 전달 권한과 예산 제한은 그대로 유지됩니다.</small>
+      {provider ? <label>{agents[provider]} 실행 권한
+        <select value={value.presets[provider]} onChange={event=>change({...value,presets:{...value.presets,[provider]:event.target.value}})}>
+          {presets[provider].map(key=><option key={key} value={key}>{names[key]}</option>)}
+        </select>
+      </label> : <p>실행 권한을 설정하려면 대화 모델을 선택하세요.</p>}
+      {provider && value.presets[provider]==='approveForMe' && <small>심사 결과가 없으면 사용자 승인을 기다립니다.</small>}
+      <small>도구 사용, 파일 작업, 명령 실행에만 적용합니다. 일반 대화와 AI 결정 질문에는 영향을 주지 않습니다.</small>
+      <button className="primary" onClick={async()=>{
+        setSaving(true)
+        try{
+          setValue(await api.saveSettings(project,{...value,allowedModelIds:allowed}))
+          setNotice('설정을 저장했습니다.')
+        }catch{setNotice('저장하지 못했습니다. 모델과 권한을 확인하세요.')}
+        finally{setSaving(false)}
+      }}>프로젝트 설정 저장</button>
+      <span role="status">{notice}</span>
+    </fieldset>
+  </details>
+}
+
+export function Decisions({project,provider,models,sessionId,ask,records,error,loaded}:DecisionContext &
+  ReturnType<typeof useDecisions> & {models:Model[]}){
+  const [busy,setBusy]=useState(false)
+  const [failure,setFailure]=useState('')
+  const settings=useRef<HTMLDivElement>(null)
+  async function perform(action:()=>Promise<void>){
+    setBusy(true)
+    setFailure('')
+    try{await action()}
+    catch{setFailure('처리하지 못했습니다. 최신 결정 상태를 확인하세요.')}
+    finally{setBusy(false)}
+  }
+  return <div className="decisions">
+    <div ref={settings}><Settings project={project} provider={provider} models={models}/></div>
+    {(error||failure) && <p role="alert">{error||failure}</p>}
+    <p role="status">{!loaded?'결정을 불러오는 중…':error?'대기 수 확인 불가':'응답 대기 '+records.filter(row=>row.status==='waiting').length+'건'}</p>
+    {records.map(row=>{
+      const model=models.find(item=>item.id===row.modelId)
+      const configure=row.kind==='configure'
+      return <div className="decision" key={row.id}>
+        <strong>{kinds[row.kind]} · {states[row.status]}</strong>
+        <h3>{row.title}</h3>
+        {row.modelId && <p>{model?label(model):row.modelId}</p>}
+        <p>{row.reason}</p>
+        {row.status==='waiting' && (configure ? <>
+          <button onClick={()=>{
+            const details=settings.current?.querySelector('details')
+            if(details){details.open=true;details.querySelector('summary')?.focus()}
+          }}>허용 모델 설정 열기</button>
+          <button disabled={busy||!!error} onClick={()=>void perform(async()=>{
+            await api.respond(sessionId,row.id,'reject')
+          })}>요청 거절</button>
+        </> : <>
+          <small>승인하면 {row.kind==='execution'?'실행을 허용합니다':'제안을 수락합니다'}. 거절하면 이 요청을 허용하지 않습니다.</small>
+          <div className="row">{(['approve','reject'] as const).map(answer=>
+            <button key={answer} disabled={busy||!!error} onClick={()=>void perform(async()=>{
+              await api.respond(sessionId,row.id,answer)
+            })}>{answer==='approve'?'승인':'거절'}</button>)}</div>
+        </>)}
+        <button className="link" disabled={busy||!!error} onClick={()=>void perform(async()=>{
+          const item=await api.explain(sessionId,row.id)
+          if(item.sessionId!==sessionId || item.id!==row.id)throw new Error()
+          ask('결정 '+item.id+' · '+item.title+'\n'+item.reason+'\n배경과 선택지별 영향, 추천 이유를 설명해 주세요.')
+        })}>대화에서 물어보기</button>
+      </div>
+    })}
+  </div>
+}
