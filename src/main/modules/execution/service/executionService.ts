@@ -1,3 +1,5 @@
+import type { DecisionRequest, DecisionResult } from '../../decision/dto/decision'
+import { createDecisionService } from '../../decision/service/decisionService'
 import type { ModelSelection } from '../dto/run'
 import type { createAgents } from '../../agent/service/agentService'
 import type { createSessions } from '../../conversation/service/conversationService'
@@ -15,7 +17,8 @@ export function createRuns(
   providers: Providers,
   changed: () => void,
   sessions: Pick<ReturnType<typeof createSessions>, 'get'>,
-  agents: Pick<ReturnType<typeof createAgents>, 'resolve'>
+  agents: Pick<ReturnType<typeof createAgents>, 'resolve'>,
+  decisions = createDecisionService()
 ) {
   function list(sessionId?: string, expectedProject?: string) {
     if (sessionId === undefined) {
@@ -157,6 +160,17 @@ export function createRuns(
     return run.id
   }
 
+  // Main-process AI requests never confer a desktop user's history grant.
+  function startAi(id: string, prompt: string, sessionId: string, request: DecisionRequest,
+    expectedProject?: string): DecisionResult & { runId?: string } {
+    if (closed) throw new Error('실행 큐가 종료되었습니다.')
+    const { project } = sessions.get(sessionId, expectedProject)
+    const result = decisions.evaluate(project, request, id, providers.list())
+    if (result.decision !== 'ready' || result.permission !== 'allowed' || !result.modelId) return result
+    const runId = start(result.modelId, prompt, sessionId, undefined, undefined, project)
+    return { ...result, runId }
+  }
+
   function cancel(id: string) {
     const run = pending.get(id)
     if (!run) return
@@ -175,5 +189,5 @@ export function createRuns(
       throw new Error('대기 또는 실행 중인 모델은 작업 종료 후 변경하세요.')
   }
 
-  return { list, recordSelection, listSelections, start, cancel, close, ensureIdle }
+  return { list, recordSelection, listSelections, start, startAi, cancel, close, ensureIdle }
 }
