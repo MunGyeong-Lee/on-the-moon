@@ -1,3 +1,5 @@
+import { createOrchestration } from '../../orchestration/service/orchestrationService'
+import type { RequestContext } from '../../orchestration/dto/task'
 import type { createBudget } from '../../budget/service/budgetService'
 import type { createMetrics } from '../../metrics/service/metricsService'
 import type { DecisionRequest, DecisionResult } from '../../decision/dto/decision'
@@ -260,8 +262,11 @@ export function createRuns(
     if (blocked && !closed) void drain(run.project)
   }
 
+  const children = new Map<string, Run>()
   function close() {
     closed = true
+    for (const child of children.values()) stop(child, '앱 종료로 중단')
+    children.clear()
     for (const controller of active.values()) controller.abort()
     for (const run of pending.values()) stop(run, '앱 종료로 중단')
   }
@@ -271,5 +276,53 @@ export function createRuns(
       throw new Error('대기 또는 실행 중인 모델은 작업 종료 후 변경하세요.')
   }
 
-  return { list, resumeBudget, recordSelection, listSelections, start, startAi, resumeAi, cancel, close, ensureIdle }
+  function coordinate(ports: Parameters<typeof createOrchestration>[0], limit = 3) {
+    function original(context: RequestContext) {
+      if (closed) throw new Error('실행 큐가 종료되었습니다.')
+      const root = list(context.sessionId, context.project).find(run =>
+        run.id === context.messageId && (run.messageId ?? run.id) === run.id &&
+        run.project === context.project && run.status === 'completed')
+      if (!root) throw new Error('같은 대화의 완료된 원본 실행이 없습니다.')
+      return root
+    }
+    return createOrchestration({
+      relay: ports.relay,
+      async decide(message) {
+        const root = original(message)
+        if (!decisions.receive) throw new Error('결정 저장소가 없습니다.')
+        const decisionId = randomUUID()
+        decisions.receive(message.sessionId, decisionId, message.text,
+          { kind: 'decision', reason: message.text }, root.modelId)
+        await ports.decide({ ...message, decisionId })
+      },
+      async execute(assignment, send) {
+        const root = original(assignment)
+        const model = currentModel(root.modelId)
+        if (budget && (!model.mode || budget.check(assignment.project, root.id, model.mode)))
+          throw new Error('작업 예산을 확인하세요.')
+        const run = createRun(root.modelId, root.prompt)
+        Object.assign(run, { project: assignment.project, sessionId: assignment.sessionId,
+          messageId: root.id, response: root.response, provider: model.provider })
+        const step = run.steps[0]
+        run.steps = [step]
+        step.name = assignment.task.id
+        startStep(run, step)
+        save(run)
+        children.set(run.id, run)
+        try {
+          await ports.execute({ ...assignment, runId: run.id }, send)
+          if (closed) throw new Error('실행 큐가 종료되었습니다.')
+          completeStep(run, step)
+        } catch (error) {
+          if (!closed) stop(run, '하위 작업 실패', true)
+          throw error
+        } finally {
+          children.delete(run.id)
+        }
+        save(run)
+      }
+    }, limit)
+  }
+
+  return { coordinate, list, resumeBudget, recordSelection, listSelections, start, startAi, resumeAi, cancel, close, ensureIdle }
 }
