@@ -1,3 +1,5 @@
+import { createReviewRepository } from '../repository/reviewRepository'
+import { createLocalTasks } from './orchestrationService'
 import { createProjects } from '../../project/service/projectService'
 import { createProjectRepository } from '../../project/repository/projectRepository'
 import { expect, it, vi } from 'vitest'
@@ -216,7 +218,7 @@ it('requires approval, serializes non-Git writes and preserves isolated conflict
     expect([...paths.values()]).not.toContain(root)
     expect(readFileSync(join(root, 'line'), 'utf8')).toBe('original\n')
     const [left, right] = paths.keys()
-    expect(await runs.reviewChanges('other', left)).toBeUndefined()
+    expect(await runs.reviewChanges('other', left)).toBeNull()
     expect(await runs.reviewChanges('p', left)).toMatchObject({
       changes: [{ path: 'line', diff: expect.stringContaining('-original') }],
       conflicts: [{ runId: right, path: 'line', lineOverlap: true }]
@@ -228,5 +230,53 @@ it('requires approval, serializes non-Git writes and preserves isolated conflict
         rmSync(dirname(path), { recursive: true, force: true })
     }
     rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it('restores pending work and only applies or discards the reviewed version', async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'moon-review-db-')))
+  const root = join(dir, 'repo')
+  const git = (...args:string[]) => execFileSync('git', args, {cwd:dir, env:{
+    PATH:process.env.PATH, HOME:dir, GIT_CONFIG_NOSYSTEM:'1'
+  }})
+  const database = join(dir, 'review.sqlite')
+  let db = new DatabaseSync(database)
+  const open = () => createLocalTasks({
+    repository: createReviewRepository(db), directory:join(dir,'isolated'), workspace:()=>root
+  })
+  try {
+    git('init','-q',root)
+    writeFileSync(join(root,'text'),'before')
+    git('-C',root,'add','text')
+    git('-C',root,'-c','user.name=Fixture','-c','user.email=test@example.invalid','commit','-qm','base')
+    writeFileSync(join(root,'unrelated'),'keep')
+    const tasks = open()
+    let file = ''
+    await tasks.execute('p','a',root,async cwd => {
+      file = join(cwd,'text')
+      writeFileSync(file,'pending')
+    })
+    await tasks.execute('p','b',root,async cwd => { writeFileSync(join(cwd,'text'),'other') })
+    db.close()
+    db = new DatabaseSync(database)
+    const restored = open()
+    const first = (await restored.review('p','a'))!
+    expect(first.conflicts).toHaveLength(1)
+    await expect(restored.finish('p','a',first.revision,'apply')).rejects.toThrow()
+    expect(readFileSync(join(root,'text'),'utf8')).toBe('before')
+    expect(readFileSync(file,'utf8')).toBe('pending')
+    const second = (await restored.review('p','b'))!
+    await restored.finish('p','b',second.revision,'discard')
+    const before = (await restored.review('p','a'))!
+    writeFileSync(file,'review again')
+    await expect(restored.finish('p','a',before.revision,'discard')).rejects.toThrow()
+    const latest = (await restored.review('p','a'))!
+    await restored.finish('p','a',latest.revision,'apply')
+    expect(readFileSync(join(root,'text'),'utf8')).toBe('review again')
+    expect(readFileSync(join(root,'unrelated'),'utf8')).toBe('keep')
+    expect(createReviewRepository(db).all()).toEqual([])
+  } finally {
+    db.close()
+    rmSync(dir,{recursive:true,force:true})
   }
 })

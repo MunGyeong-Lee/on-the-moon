@@ -1,3 +1,7 @@
+import { createHash } from 'node:crypto'
+import { apply, discard } from '../../../infrastructure/git/review'
+import { git, reopen } from '../../../infrastructure/git/worktrees'
+import type { createReviewRepository, PendingReview } from '../repository/reviewRepository'
 import { realpath } from 'node:fs/promises'
 import { createWorktree, isRepository } from '../../../infrastructure/git/worktrees'
 import { findConflicts } from '../domain/conflicts'
@@ -26,8 +30,8 @@ type Ports = {
   decide(message: MainMessage & { kind: 'decision' }): Promise<void>
 }
 
-export function createOrchestration(ports: Ports, limit = 3) {
-  if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('잘못된 병렬 한도')
+export function createOrchestration(ports: Ports, limit: number | (() => number) = 3) {
+  if (typeof limit === 'number' && (!Number.isSafeInteger(limit) || limit < 1)) throw new Error('잘못된 병렬 한도')
   const inbox = activeInbox
   const tails = new Map<string, Promise<void>>()
 
@@ -37,7 +41,7 @@ export function createOrchestration(ports: Ports, limit = 3) {
     validatePlan(tasks)
     const context = { project, sessionId, messageId }
     const previous = tails.get(project) ?? Promise.resolve()
-    const result = previous.then(() => schedule(tasks, limit, task => {
+    const result = previous.then(() => schedule(tasks, typeof limit === 'number' ? limit : limit(), task => {
       const from = task.id
       return ports.execute({ ...context, task: structuredClone(task) }, async message => {
         if (message.kind === 'decision' || message.kind === 'completed' || message.kind === 'error') {
@@ -85,39 +89,90 @@ export async function sequentialWrite<T>(directory: string, write: (path: string
   }
 }
 
-export function createLocalTasks() {
-  type Tree = Awaited<ReturnType<typeof createWorktree>>
-  const trees = new Map<string, { project: string; root: string; tree: Tree }>()
+export type ReviewStorage = {
+  repository: ReturnType<typeof createReviewRepository>
+  directory: string
+  workspace(project:string): string
+}
+
+export function createLocalTasks(storage?: ReviewStorage) {
+  const trees = new Map<string, PendingReview>()
+  const busy = new Set<string>()
+  for (const row of storage?.repository.all() ?? []) trees.set(row.runId, row)
+
+  function forget(row: PendingReview) {
+    storage?.repository.remove(row.runId, row.project)
+    trees.delete(row.runId)
+  }
 
   async function execute(project: string, runId: string, directory: string, write: (cwd: string) => Promise<void>) {
     const root = await realpath(directory)
     if (!await isRepository(root)) return sequentialWrite(root, write)
-    const tree = await createWorktree(root)
-    trees.set(runId, { project, root, tree })
+    const tree = await createWorktree(root, storage?.directory)
+    const entry = { project, runId, root, path: tree.path, base: tree.base }
+    try {
+      storage?.repository.add(entry)
+    } catch (error) {
+      await tree.remove()
+      throw error
+    }
+    trees.set(runId, entry)
+    busy.add(runId)
     try {
       await write(tree.path)
     } finally {
-      // Keep dirty, committed and uninspectable worktrees available for review.
       try {
         await tree.remove()
-        trees.delete(runId)
-      } catch { /* removal refused, retain the handle */ }
+        forget(entry)
+      } catch { /* A dirty or unavailable tree stays registered for review. */ }
+      busy.delete(runId)
     }
+  }
+
+  async function inspect(row: PendingReview) {
+    const { project, root, path, base } = row
+    if (storage && storage.workspace(project) !== root) throw new Error('프로젝트 작업 폴더가 변경되었습니다.')
+    const tree = await reopen(root, path, base, storage?.directory)
+    const changes = await tree.changes()
+    const conflicts = []
+    for (const other of trees.values()) {
+      if (other === row || other.project !== project || other.root !== root || other.base !== base) continue
+      const peer = await reopen(root, other.path, base, storage?.directory)
+      for (const match of findConflicts(changes, await peer.changes()))
+        conflicts.push({ runId: other.runId, ...match })
+    }
+    // Do not offer destructive actions for data absent from the review.
+    if (await git(path, ['ls-files','--others','--ignored','--exclude-standard','-z']) ||
+        await git(path, ['diff','--cached','--name-only','-z',base]) ||
+        changes.some(change => /^Binary files /m.test(change.diff)))
+      throw new Error('검토할 수 없는 파일이 있어 작업 트리를 보존합니다.')
+    const revision = createHash('sha256').update(JSON.stringify([row,changes,conflicts])).digest('hex')
+    return { revision, changes, conflicts }
   }
 
   async function review(project: string, runId: string) {
     const entry = trees.get(runId)
-    if (!entry || entry.project !== project) return
-    const { tree, root } = entry
-    const changes = await tree.changes()
-    const conflicts = []
-    for (const [id, other] of trees) {
-      if (id === runId || other.project !== project || other.root !== root || other.tree.base !== tree.base) continue
-      for (const match of findConflicts(changes, await other.tree.changes()))
-        conflicts.push({ runId: id, ...match })
-    }
-    return { path: tree.path, base: tree.base, changes, conflicts }
+    if (!entry || entry.project !== project) return null
+    if (busy.has(runId)) throw new Error('작업이 진행 중입니다.')
+    return inspect(entry)
   }
 
-  return { execute, review }
+  async function finish(project: string, runId: string, revision: string, action: 'apply' | 'discard') {
+    const row = trees.get(runId)
+    if (!row || row.project !== project || busy.has(runId) || !['apply','discard'].includes(action))
+      throw new Error('처리할 작업을 확인하세요.')
+    busy.add(runId)
+    try {
+      const current = await inspect(row)
+      if (current.revision !== revision) throw new Error('변경사항을 다시 검토하세요.')
+      if (action === 'apply' && current.conflicts.some(match => match.lineOverlap))
+        throw new Error('같은 줄의 변경 충돌을 먼저 검토하세요.')
+      if (storage && storage.workspace(project) !== row.root) throw new Error('작업 폴더를 확인하세요.')
+      await (action === 'apply' ? apply : discard)(row.root, row.path, row.base, storage?.directory)
+      forget(row)
+    } finally {
+      busy.delete(runId)
+    }
+  }
+  return { execute, review, finish }
 }
