@@ -678,6 +678,58 @@ echo mock-response
   assert.deepEqual(await app.evaluate(() => globalThis.generationBodies.map(
     ({model, temperature, max_completion_tokens}) => ({model, temperature, maxTokens:max_completion_tokens})
   )), generationCases)
+  await restoredSettings.getByLabel('닫기').click()
+  await again.getByRole('button', {name:'내 프로젝트', exact:true}).click()
+  await app.evaluate(({ipcMain, BrowserWindow}, [base, siblingId]) => {
+    const sendChange = () => BrowserWindow.getAllWindows()[0].webContents.send('moon:changed')
+    const records = ['running', 'running', 'queued'].map((status, index) => ({
+      ...base, id:'status-' + index, messageId:'status-' + index, sessionId:'home',
+      prompt:'상태 A', status, createdAt:index, contextPercent:35, estimatedCostUsd:0,
+      steps:[{...base.steps[0], tokens:0}]
+    }))
+    const otherRun = {...base, sessionId:siblingId, prompt:'상태 B', status:'queued',
+      contextPercent:null, estimatedCostUsd:null, steps:base.steps.map(step => ({...step, tokens:null}))}
+    let snapshot = [...records, otherRun]
+    ipcMain.removeHandler('runs:list')
+    ipcMain.handle('runs:list', () => snapshot)
+    globalThis.statusRace = {
+      hold() {
+        const stale = [...records, {...otherRun, status:'running', contextPercent:88, estimatedCostUsd:9}]
+        return new Promise(started => {
+          snapshot = new Promise(resolve => {
+            globalThis.statusRace.release = () => resolve(stale)
+          })
+          ipcMain.removeHandler('runs:list')
+          ipcMain.handle('runs:list', () => { started(); return snapshot })
+          sendChange()
+        })
+      },
+      refresh() {
+        snapshot = [...records, {...otherRun, status:'completed'}]
+        sendChange()
+      }
+    }
+    sendChange()
+  }, [siblingRuns.find(run => run.steps.length), sibling])
+  const statusSession = name => again.locator('nav').getByRole('button', {name, exact:true})
+  const statusFields = again.locator('footer > span')
+  await statusSession('상태 A').click()
+  await again.locator('footer').getByText('컨텍스트 35%', {exact:true}).waitFor()
+  assert.deepEqual(await statusFields.allTextContents(), ['실행 2건','대기 1건','컨텍스트 35%','0 토큰','예상 비용 0 USD'])
+  await app.evaluate(() => globalThis.statusRace.hold())
+  await statusSession('상태 B').click()
+  await again.locator('footer').getByText('대기 1건', {exact:true}).waitFor()
+  await app.evaluate(() => globalThis.statusRace.refresh())
+  await again.locator('footer').getByText('대기 0건', {exact:true}).waitFor()
+  const missingUsage = ['실행 0건','대기 0건','컨텍스트 미제공','토큰 미제공','예상 비용 미제공']
+  assert.deepEqual(await statusFields.allTextContents(), missingUsage)
+  await app.evaluate(() => globalThis.statusRace.release())
+  await again.evaluate(async () => {
+    await window.moon.listRuns()
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+  })
+  assert.deepEqual(await statusFields.allTextContents(), missingUsage)
+
   assert.deepEqual(errors, [])
   console.log('Electron smoke passed')
 } finally {
