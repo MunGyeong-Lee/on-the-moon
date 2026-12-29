@@ -1,3 +1,4 @@
+import type { createBudget } from '../../budget/service/budgetService'
 import type { createMetrics } from '../../metrics/service/metricsService'
 import type { DecisionRequest, DecisionResult } from '../../decision/dto/decision'
 import { randomUUID } from 'node:crypto'
@@ -21,7 +22,8 @@ export function createRuns(
   sessions: Pick<ReturnType<typeof createSessions>, 'get'>,
   agents: Pick<ReturnType<typeof createAgents>, 'resolve'>,
   decisions: ReturnType<typeof createDecisionService> & Partial<Pick<DecisionStore, 'receive' | 'claimContinuation' | 'checkContinuation'>> = createDecisionService(),
-  metrics?: Pick<ReturnType<typeof createMetrics>, 'record'>
+  metrics?: Pick<ReturnType<typeof createMetrics>, 'record'>,
+  budget?: Pick<ReturnType<typeof createBudget>, 'check'>
 ) {
   function list(sessionId?: string, expectedProject?: string) {
     if (sessionId === undefined) {
@@ -32,6 +34,7 @@ export function createRuns(
     return repo.list().filter(run => run.sessionId === sessionId && run.project === project)
   }
 
+  const paused = new Set<string>()
   const pending = new Map<string, Run>()
   const beforeCall = new WeakMap<Run, () => void>()
   const selections = new WeakMap<Run, Provider>()
@@ -47,6 +50,7 @@ export function createRuns(
 
   function stop(run: Run, reason: string, failed = false) {
     stopRun(run, reason, failed)
+    paused.delete(run.id)
     pending.delete(run.id)
     save(run)
   }
@@ -105,12 +109,25 @@ export function createRuns(
   async function drain(project: string | undefined) {
     if (active.has(project) || closed) return
     const run = Array.from(pending.values()).find(candidate => candidate.project === project)
-    if (!run) return
+    if (!run || paused.has(run.id)) return
     const controller = new AbortController()
     active.set(project, controller)
     let response = ''
     try {
       for (const item of run.steps) {
+        if (item.status === 'completed') continue
+        if (budget && item === run.steps[1]) {
+          const { mode } = currentModel(run.modelId, selections.get(run))
+          if (!run.project || !mode) throw new Error('호출 정보가 없습니다.')
+          const reason = budget.check(run.project, run.messageId ?? run.id, mode)
+          if (reason) {
+            paused.add(run.id)
+            run.status = 'queued'
+            item.logs.push(reason === 'limit' ? '예산 한도 도달 · 일시정지' : '사용량 미상 · 사용자 확인 필요')
+            save(run)
+            return
+          }
+        }
         startStep(run, item)
         const model = item === run.steps[1] ? currentModel(run.modelId, selections.get(run)) : undefined
         const prompt = model ? conversationPrompt(run, item, model.provider) : run.prompt
@@ -139,6 +156,8 @@ export function createRuns(
               throw new Error('호출 사용량을 저장하지 못했습니다.')
             }
           }
+          if (budget && run.project && model.mode)
+            budget.check(run.project, run.messageId ?? run.id, model.mode)
           item.logs.push(result.tokens === null ? '토큰 사용량 미제공' : result.tokens + ' 토큰 사용')
         } else {
           run.response = response
@@ -222,11 +241,23 @@ export function createRuns(
     return { decisionId, runId }
   }
 
+  function resumeBudget(id: string) {
+    const run = pending.get(id)
+    if (!budget || closed || !run?.project || !paused.has(id)) throw new Error('예산 대기 중인 실행이 없습니다.')
+    const { mode } = currentModel(run.modelId, selections.get(run))
+    if (!mode || budget.check(run.project, run.messageId ?? run.id, mode))
+      throw new Error('예산 한도와 미확인 사용량을 확인하세요.')
+    paused.delete(id)
+    void drain(run.project)
+  }
+
   function cancel(id: string) {
     const run = pending.get(id)
     if (!run) return
     if (run.status === 'running') active.get(run.project)?.abort()
+    const blocked = paused.has(id)
     stop(run, '사용자가 취소함')
+    if (blocked && !closed) void drain(run.project)
   }
 
   function close() {
@@ -240,5 +271,5 @@ export function createRuns(
       throw new Error('대기 또는 실행 중인 모델은 작업 종료 후 변경하세요.')
   }
 
-  return { list, recordSelection, listSelections, start, startAi, resumeAi, cancel, close, ensureIdle }
+  return { list, resumeBudget, recordSelection, listSelections, start, startAi, resumeAi, cancel, close, ensureIdle }
 }
