@@ -7,7 +7,17 @@ export type * from './main/modules/agent/dto/agent'
 import type { ModelSelection, Run } from './main/modules/execution/dto/run'
 export type * from './main/modules/execution/dto/run'
 
+import type { DecisionSettings, DecisionAnswer, DecisionRecord } from './main/modules/decision/dto/decision'
+export type { DecisionSettings, DecisionAnswer, DecisionRecord, PermissionPreset } from './main/modules/decision/dto/decision'
+
 export interface Moon {
+ decisions: {
+   settings(project:string):Promise<DecisionSettings>
+   saveSettings(project:string, settings:DecisionSettings):Promise<DecisionSettings>
+   list(sessionId:string):Promise<DecisionRecord[]>
+   explain(sessionId:string, id:string):Promise<DecisionRecord>
+   respond(sessionId:string, id:string, answer:DecisionAnswer):Promise<DecisionRecord>
+ }
  listModels():Promise<Model[]>
  saveModel(input:ModelInput):Promise<Model>
  removeModel(id:string):Promise<void>

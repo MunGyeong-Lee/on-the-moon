@@ -525,7 +525,36 @@ echo mock-response
   const grants = readGrants()
   assert.ok(grants.some(row => row.session_id === 'home' && row.provider === 'anthropic'))
   await app.close()
+  const decisionDb = new DatabaseSync(join(dir, 'moon.sqlite'))
+  try {
+    const seed = decisionDb.prepare(`INSERT INTO decisions
+      (id, sessionId, requestId, kind, status, title, reason, createdAt)
+      VALUES (?, 'home', ?, ?, 'waiting', ?, ?, ?)`)
+    for (const kind of ['decision', 'execution']) {
+      const id = 'smoke-' + kind
+      seed.run(id, id, kind, '확인 요청', '근거 ' + kind, Date.now())
+    }
+  } finally { decisionDb.close() }
   again = await open()
+  const decisionStatuses = () => again.evaluate(async () =>
+    (await window.moon.decisions.list('home')).filter(row => row.id.startsWith('smoke-'))
+      .map(row => [row.id, row.status]))
+  const pendingPair = [['smoke-decision', 'waiting'], ['smoke-execution', 'waiting']]
+  assert.deepEqual(await decisionStatuses(), pendingPair)
+  assert.equal(await again.evaluate(async () =>
+    (await window.moon.decisions.explain('home', 'smoke-decision')).reason), '근거 decision')
+  const answerDecision = (id, answer) => again.evaluate(([key, result]) =>
+    window.moon.decisions.respond('home', key, result), [id, answer])
+  await assert.rejects(answerDecision('missing', 'approve'))
+  await assert.rejects(answerDecision('smoke-decision', 'invalid'))
+  assert.deepEqual(await decisionStatuses(), pendingPair)
+  assert.equal((await answerDecision('smoke-decision', 'approve')).status, 'approved')
+  await assert.rejects(answerDecision('smoke-decision', 'reject'))
+  const onePending = [['smoke-decision', 'approved'], ['smoke-execution', 'waiting']]
+  assert.deepEqual(await decisionStatuses(), onePending)
+  await app.close()
+  again = await open()
+  assert.deepEqual(await decisionStatuses(), onePending)
   assert.deepEqual(readGrants(), grants)
   assert.deepEqual(await homeSelections(), afterChoice)
   assert.deepEqual(await listSelections(), selections)
