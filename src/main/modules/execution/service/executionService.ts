@@ -1,4 +1,6 @@
-import { createOrchestration } from '../../orchestration/service/orchestrationService'
+import type { createProjects } from '../../project/service/projectService'
+import type { Assignment } from '../../orchestration/dto/task'
+import { createLocalTasks, createOrchestration } from '../../orchestration/service/orchestrationService'
 import type { RequestContext } from '../../orchestration/dto/task'
 import type { createBudget } from '../../budget/service/budgetService'
 import type { createMetrics } from '../../metrics/service/metricsService'
@@ -276,7 +278,12 @@ export function createRuns(
       throw new Error('대기 또는 실행 중인 모델은 작업 종료 후 변경하세요.')
   }
 
-  function coordinate(ports: Parameters<typeof createOrchestration>[0], limit = 3) {
+  const localTasks = createLocalTasks()
+
+  function coordinate(ports: Parameters<typeof createOrchestration>[0], limit = 3, local?: {
+    projects: Pick<ReturnType<typeof createProjects>, 'resolveWorkspace'>
+    approve: (assignment: Assignment, directory: string) => Promise<boolean>
+  }) {
     function original(context: RequestContext) {
       if (closed) throw new Error('실행 큐가 종료되었습니다.')
       const root = list(context.sessionId, context.project).find(run =>
@@ -310,7 +317,21 @@ export function createRuns(
         save(run)
         children.set(run.id, run)
         try {
-          await ports.execute({ ...assignment, runId: run.id }, send)
+          const child = { ...assignment, runId: run.id }
+          if (local) {
+            const directory = local.projects.resolveWorkspace(assignment.project, '.')
+            if (await local.approve(structuredClone(child), directory) !== true)
+              throw new Error('실행 승인이 필요합니다.')
+            const checkWorkspace = () => {
+              if (closed || local.projects.resolveWorkspace(assignment.project, '.') !== directory)
+                throw new Error('실행 상태 또는 작업 폴더가 변경되었습니다.')
+            }
+            checkWorkspace()
+            await localTasks.execute(assignment.project, run.id, directory, async cwd => {
+              checkWorkspace()
+              await ports.execute({ ...child, cwd }, send)
+            })
+          } else await ports.execute(child, send)
           if (closed) throw new Error('실행 큐가 종료되었습니다.')
           completeStep(run, step)
         } catch (error) {
@@ -324,5 +345,5 @@ export function createRuns(
     }, limit)
   }
 
-  return { coordinate, list, resumeBudget, recordSelection, listSelections, start, startAi, resumeAi, cancel, close, ensureIdle }
+  return { coordinate, reviewChanges: localTasks.review, list, resumeBudget, recordSelection, listSelections, start, startAi, resumeAi, cancel, close, ensureIdle }
 }
