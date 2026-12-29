@@ -10,7 +10,17 @@ export type * from './main/modules/execution/dto/run'
 import type { DecisionSettings, DecisionAnswer, DecisionRecord } from './main/modules/decision/dto/decision'
 export type { DecisionSettings, DecisionAnswer, DecisionRecord, PermissionPreset } from './main/modules/decision/dto/decision'
 
+import type { BudgetAlert, BudgetLimit, BudgetSummary } from './main/modules/budget/dto/budget'
+export type { BudgetAlert, BudgetLimit, BudgetSummary } from './main/modules/budget/dto/budget'
+
 export interface Moon {
+ budget: {
+   list():Promise<BudgetLimit[]>
+   save(limit:BudgetLimit):Promise<void>
+   summary(project:string,runId:string):Promise<BudgetSummary[]>
+   resume(runId:string):Promise<void>
+   onAlert(cb:(alert:BudgetAlert)=>void):()=>void
+ }
  decisions: {
    settings(project:string):Promise<DecisionSettings>
    saveSettings(project:string, settings:DecisionSettings):Promise<DecisionSettings>

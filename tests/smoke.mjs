@@ -9,10 +9,10 @@ import assert from 'node:assert/strict'
 const dir = await realpath(await mkdtemp(join(tmpdir(), 'moon-smoke-')))
 const errors = []
 let app
-async function open() {
+async function open(userData = dir) {
   app = await electron.launch({
     executablePath: process.env.MOON_EXECUTABLE || undefined,
-    args: [...(process.env.MOON_EXECUTABLE ? [] : ['.']), '--user-data-dir=' + dir],
+    args: [...(process.env.MOON_EXECUTABLE ? [] : ['.']), '--user-data-dir=' + userData],
     env: { ...process.env, PATH: dir + ':/usr/bin:/bin', ELECTRON_RENDERER_URL: '' }
   })
   const page = await app.firstWindow()
@@ -629,6 +629,8 @@ echo mock-response
       const derived = runId !== 'original' && runId !== 'independent'
       const messageId = derived ? 'original' : runId
       if (!derived) saveMessage.run(messageId, sessionId, project, sharedPrompt, sharedAnswer)
+      derivedDb.prepare('INSERT INTO call_usage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run('task-' + runId, project, runId, model.id, 'openai', Date.now(), index + 1, 'api', null, null)
       saveRun.run(runId, JSON.stringify({
         id:runId, messageId, sessionId, project, status:'completed', createdAt:index + 1,
         provider:derived ? 'anthropic' : 'openai', modelId:derived ? alternate.id : model.id,
@@ -647,6 +649,13 @@ echo mock-response
     await again.locator('footer').getByText(total + ' 토큰', {exact:true}).waitFor()
     assert.equal(await again.locator('main header strong').textContent(), sharedPrompt)
     await again.locator('nav').getByRole('button', {name:sharedPrompt, exact:true}).waitFor()
+    const taskUsage = await again.evaluate(async project => {
+      const budget = window.moon.budget
+      await budget.save({project, period:'task', runId:'original', unit:'tokens', amount:10, enabled:true})
+      return (await budget.summary(project,'original')).find(row => row.limit.runId === 'original')
+    }, project)
+    assert.equal(taskUsage.used, 10)
+    assert.equal(taskUsage.reason, 'limit')
     const articles = again.locator('main article')
     assert.equal(await articles.count(), 2)
     assert.deepEqual(await articles.locator('.prompt').allTextContents(), [sharedPrompt, sharedPrompt])
@@ -913,6 +922,45 @@ echo mock-response
     assert.deepEqual(saved.presets,{openai:'ask',anthropic:'ask',gemini:'ask'})
     assert.equal((await again.evaluate(name=>window.moon.decisions.settings(name),project)).selfDrive,false)
   }
+  await app.close()
+  const budgetDir = join(dir, 'budget-restart')
+  const setup = await open(budgetDir)
+  const daily = { project: null, period: 'day', unit: 'usd', enabled: true, amount: 5, thresholds: [65, 100] }
+  assert.deepEqual(await setup.evaluate(() => window.moon.budget.list()), [])
+  await setup.evaluate(limit => window.moon.budget.save(limit), daily)
+  for (const invalid of [{ project: '' }, { period: 'week' }, { unit: 'cost' }, { thresholds: [101] }]) {
+    await assert.rejects(setup.evaluate(limit => window.moon.budget.save(limit), { ...daily, ...invalid }))
+  }
+  const cli = await setup.evaluate(() => window.moon.saveModel({
+    provider: 'openai', mode: 'cli', model: 'budget-test', temperature: 0.5, maxTokens: 200
+  }))
+  await app.close()
+  const fixtureDb = new DatabaseSync(join(budgetDir, 'moon.sqlite'))
+  try {
+    fixtureDb.prepare('INSERT INTO call_usage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('budget-call', '내 프로젝트', 'budget-original', cli.id, 'openai', Date.now(), 10, 'cli', null, null)
+  } finally { fixtureDb.close() }
+  const budgetPage = await open(budgetDir)
+  assert.deepEqual(await budgetPage.evaluate(() => window.moon.budget.list()), [daily])
+  await budgetPage.evaluate(() => {
+    window.budgetAlerts = []
+    window.stopBudgetAlerts = window.moon.budget.onAlert(alert => window.budgetAlerts.push(alert))
+  })
+  const callsBefore = await readFile(join(dir, 'codex.calls'), 'utf8')
+  for (const unit of ['tokens', 'subscription']) {
+    const limit = { ...daily, unit, amount: 10 }
+    await budgetPage.evaluate(value => window.moon.budget.save(value), limit)
+    const paused = await budgetPage.evaluate(id => window.moon.startRun(id, '예산 검사'), cli.id)
+    await budgetPage.waitForFunction(unit => window.budgetAlerts.some(alert =>
+      alert.limit.unit === unit && (unit === 'tokens'
+        ? alert.used === 10 && alert.threshold === 100
+        : alert.used === null && alert.threshold === null)), unit)
+    await assert.rejects(budgetPage.evaluate(id => window.moon.budget.resume(id), paused))
+    assert.equal(await readFile(join(dir, 'codex.calls'), 'utf8'), callsBefore)
+    await budgetPage.evaluate(id => window.moon.cancelRun(id), paused)
+    await budgetPage.evaluate(value => window.moon.budget.save(value), { ...limit, enabled: false })
+  }
+  await budgetPage.evaluate(() => window.stopBudgetAlerts())
   assert.deepEqual(errors, [])
   console.log('Electron smoke passed')
 } finally {
