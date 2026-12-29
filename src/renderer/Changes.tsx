@@ -54,12 +54,13 @@ export function Changes({project,runId}:{project:string;runId:string}) {
     return ()=>{current=false}
   },[project,runId,attempt])
 
-  async function edit() {
+  async function edit(planned: boolean) {
     setBusy(true)
     setError('')
     setResult('')
     try {
-      await window.moon.orchestration.edit(project, runId)
+      if (planned) await window.moon.orchestration.plan(project, runId)
+      else await window.moon.orchestration.edit(project, runId)
       setResult('편집을 마쳤습니다. 실행 목록에서 새 하위 작업을 선택해 변경을 검토하세요.')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '편집 요청에 실패했습니다.')
@@ -90,7 +91,11 @@ export function Changes({project,runId}:{project:string;runId:string}) {
         setAction(undefined)
         setAttempt(n=>n+1)
       }}>다시 조회</button>}
-    {review===null && !result && <button disabled={busy} onClick={edit}>원본 요청으로 격리 편집</button>}
+    {review===null && !result && <>
+      <button disabled={busy} onClick={()=>void edit(false)}>원본 요청으로 격리 편집</button>
+      <button disabled={busy} onClick={()=>void edit(true)}>작업 계획 요청</button>
+      <p>계획 생성도 원 요청의 예산에 포함됩니다. Self Drive가 꺼져 있으면 결정사항에서 계획을 먼저 확인하세요. 실행 승인은 별도입니다.</p>
+    </>}
     {review===null && <p role="status">{result || '변경된 파일이 없습니다.'}</p>}
     {review && <>
       {review.conflicts.map(({path,lineOverlap,runId},index)=>

@@ -10,6 +10,7 @@ const moon: Moon = {
       ipcRenderer.on('orchestration:report', listener)
       return () => { ipcRenderer.removeListener('orchestration:report', listener) }
     },
+    plan: (project, rootId) => ipcRenderer.invoke('orchestration:plan', project, rootId),
     edit: (project, rootId) => ipcRenderer.invoke('orchestration:edit', project, rootId),
     limit: () => ipcRenderer.invoke('orchestration:limit'),
     setLimit: value => ipcRenderer.invoke('orchestration:setLimit', value),
