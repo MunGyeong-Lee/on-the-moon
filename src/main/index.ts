@@ -15,6 +15,8 @@ import { createProviders } from './modules/model/service/modelService'
 import { registerModelController } from './modules/model/controller/modelController'
 import { createExecutionRepository } from './modules/execution/repository/executionRepository'
 import { createRuns } from './modules/execution/service/executionService'
+import { createBudget } from './modules/budget/service/budgetService'
+import { registerBudgetController } from './modules/budget/controller/budgetController'
 import { createMetrics } from './modules/metrics/service/metricsService'
 import { createMetricsRepository } from './modules/metrics/repository/metricsRepository'
 import { registerExecutionController } from './modules/execution/controller/executionController'
@@ -56,7 +58,18 @@ else {
     }
     const decisions = createDecisionStore(db, providers.list, changed)
     const metrics = createMetrics(createMetricsRepository(db))
-    const runs = createRuns(createExecutionRepository(db), providers, changed, sessions, agents, decisions, metrics)
+    function taskUsage(): ReturnType<typeof metrics.list> {
+      const tasks = new Map(runs.list().map(run => [run.id, run]))
+      return metrics.list().map(call => {
+        const run = tasks.get(call.runId)
+        return run?.project === call.project && run.messageId
+          ? { ...call, runId: run.messageId } : call
+      })
+    }
+    const budget = createBudget(db, { list: taskUsage }, alert => {
+      if (!win.isDestroyed()) win.webContents.send('budget:alert', alert)
+    })
+    const runs = createRuns(createExecutionRepository(db), providers, changed, sessions, agents, decisions, metrics, budget)
     app.once('before-quit', () => {
       runs.close()
       db.close()
@@ -68,6 +81,7 @@ else {
     registerModelController(handle, providers, changed)
     registerDecisionController(handle, decisions, changed)
     registerExecutionController(handle, runs)
+    registerBudgetController(handle, budget, runs.resumeBudget, changed)
     win.once('ready-to-show', () => win.show())
     if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) {
       await win.loadURL(process.env.ELECTRON_RENDERER_URL)

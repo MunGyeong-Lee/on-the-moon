@@ -1,7 +1,18 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { Moon } from '../shared'
+import type { BudgetAlert, Moon } from '../shared'
 
 const moon: Moon = {
+  budget: {
+    list: () => ipcRenderer.invoke('budget:list'),
+    save: limit => ipcRenderer.invoke('budget:save', limit),
+    summary: (project, runId) => ipcRenderer.invoke('budget:summary', project, runId),
+    resume: runId => ipcRenderer.invoke('budget:resume', runId),
+    onAlert: cb => {
+      const listener = (_event: Electron.IpcRendererEvent, alert: BudgetAlert) => cb(alert)
+      ipcRenderer.on('budget:alert', listener)
+      return () => { ipcRenderer.removeListener('budget:alert', listener) }
+    }
+  },
   decisions: {
     settings: project => ipcRenderer.invoke('decisions:settings', project),
     saveSettings: (project, settings) => ipcRenderer.invoke('decisions:saveSettings', project, settings),
