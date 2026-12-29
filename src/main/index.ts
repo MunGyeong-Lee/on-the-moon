@@ -83,7 +83,7 @@ else {
       repository: createReviewRepository(db),
       directory: join(app.getPath('userData'), 'isolated-work'),
       workspace: project => projects.resolveWorkspace(project, '.')
-    })
+    }, true)
     const shutdown = new AbortController()
     const edit = createCodingService(runs, projects, providers.list, budget, metrics, decisions, shutdown.signal, providers.run)
     let drained = false

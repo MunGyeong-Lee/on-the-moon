@@ -804,3 +804,31 @@ it('finishes only the saved answer and holds ambiguous calls without replay', as
   expect(run).not.toHaveBeenCalled()
   restored.close()
 })
+
+it('registers from one permitted conversation response and never guesses a foreign target', async () => {
+  const {run}=setup()
+  const queue=createRuns(createExecutionRepository(db),{run,list},vi.fn(),sessions,agents,
+    undefined,undefined,undefined,undefined,true)
+  let calls=0
+  async function turn(text:string,kind:string,model='a',targetId?:string){
+    const reply={answer:'ok',kind,...(kind==='answer'||kind==='design'?{}:{prompt:text}),targetId}
+    run.mockResolvedValueOnce({text:JSON.stringify(reply),tokens:1})
+    const id=queue.start(model,text)
+    await vi.waitFor(()=>expect(queue.list()[0].status).toBe('completed'))
+    expect(run).toHaveBeenCalledTimes(++calls)
+    return id
+  }
+  await turn('세션 인증은 어떻게 동작해?','answer')
+  await turn('설계만 정하자. 구현은 나중에.','design')
+  expect(queue.registrations('A')).toEqual([])
+  const first=await turn('로그인 구현','wait')
+  const second=await turn('새 화면 구현','create')
+  await turn('타 공급자','resume','b',first)
+  expect(run.mock.calls.at(-1)?.[1]).not.toContain('로그인 구현')
+  expect(queue.registrations('A')[0].status).toBe('waiting')
+  await turn('세션으로 하자','resume','a',first)
+  await turn('중복','resume','a',first)
+  expect(queue.registrations('A').map(t=>[t.id,t.prompt])).toEqual([[first,'세션으로 하자'],[second,'새 화면 구현']])
+  expect(queue.registrations('B')).toEqual([])
+  queue.close()
+})
