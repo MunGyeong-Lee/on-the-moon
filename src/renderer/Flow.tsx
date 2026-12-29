@@ -15,7 +15,7 @@ export function Badge({status}:{status:Status}) {
 }
 const tabs=['작업 흐름','결정사항','에이전트','작업 큐','변경사항']
 const icons=[GitFork,MessageCircleQuestion,Bot,ListOrdered,Files]
-export function Flow({runs,run,pick,models}:{runs:Run[],run?:Run,pick:(id:string)=>void,models:Model[]}) {
+export function Flow({runs,run,pick,models,hasOriginal}:{runs:Run[],hasOriginal:(item:Run)=>boolean,run?:Run,pick:(id:string)=>void,models:Model[]}) {
   const [tab,setTab]=useState(0)
   const focusSelection=useRef(false)
   const queue=runs.filter(active)
@@ -42,7 +42,7 @@ export function Flow({runs,run,pick,models}:{runs:Run[],run?:Run,pick:(id:string
           }
         }} aria-label="실행 선택" value={selected?.id??''} onChange={event=>pick(event.target.value)}>
           {!selected && <option value="" disabled>실행을 선택하세요</option>}
-          {runs.map((item,index)=><option key={item.id} value={item.id}>{index+1}. [{states[item.status][0]}] {item.prompt.slice(0,60)}</option>)}
+          {runs.map((item,index)=><option key={item.id} value={item.id}>{index+1}. [{states[item.status][0]}] {hasOriginal(item)?item.prompt.slice(0,60):'실행 '+item.id}</option>)}
         </select>
         {selected && <RunDetails key={selected.id} run={selected} Badge={Badge}/>}
       </> : (tab===2 || tab===3) && visible.length ? visible.map(item=>{
@@ -50,7 +50,7 @@ export function Flow({runs,run,pick,models}:{runs:Run[],run?:Run,pick:(id:string
         return <button className="queue" key={item.id} onClick={()=>{focusSelection.current=true;pick(item.id);setTab(0)}}>
           <span className="row"><Badge status={item.status}/>{item.role??'역할 미제공'}</span>
           <small>{item.modelName??(model?label(model):'모델 정보 미제공')} · 추론 {item.effort?effortNames[item.effort]:'미제공'}</small>
-          {item.prompt}
+          {hasOriginal(item)?item.prompt:'실행 '+item.id}
         </button>
       })
       : <div className="empty"><Icon/><h3>{tabs[tab]}</h3>{empty[tab]}</div>}

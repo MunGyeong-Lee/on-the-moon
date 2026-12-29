@@ -442,22 +442,64 @@ echo mock-response
       }))
     }
   } finally { derivedDb.close() }
-  again = await open()
-  await again.getByRole('button', {name:project, exact:true}).click()
-  await again.locator('footer').getByText('15 토큰', {exact:true}).waitFor()
-  const articles = again.locator('main article')
-  assert.equal(await articles.count(), 2)
-  assert.deepEqual(await articles.locator('.prompt').allTextContents(), [sharedPrompt, sharedPrompt])
-  assert.deepEqual(await articles.locator('.answer').allTextContents(), [sharedAnswer, sharedAnswer])
-  assert.equal(await articles.filter({hasText:'original-model'}).count(), 2)
-  const flowSelection = again.getByLabel('실행 선택', {exact:true})
-  const options = await flowSelection.locator('option').evaluateAll(items => items.map(item => item.value).filter(Boolean))
-  assert.deepEqual(options.sort(), [...runIds].sort())
-  for (const [index, runId] of runIds.entries()) {
-    await flowSelection.selectOption(runId)
-    const detail = again.locator('aside details').filter({hasText:'log-' + runId})
-    await detail.locator('summary').getByText(new RegExp('^' + (index + 1) + ' 토큰')).waitFor()
-    assert.equal(await detail.locator('pre').textContent(), 'log-' + runId)
+  const missingIds = ['orphan-child', 'orphan-retry']
+  const missingPrompt = '원본 없는 질문'
+  const missingAnswer = '원본 없는 응답'
+  async function checkRestoredRuns(total) {
+    again = await open()
+    await again.getByRole('button', {name:project, exact:true}).click()
+    await again.locator('footer').getByText(total + ' 토큰', {exact:true}).waitFor()
+    assert.equal(await again.locator('main header strong').textContent(), sharedPrompt)
+    await again.locator('nav').getByRole('button', {name:sharedPrompt, exact:true}).waitFor()
+    const articles = again.locator('main article')
+    assert.equal(await articles.count(), 2)
+    assert.deepEqual(await articles.locator('.prompt').allTextContents(), [sharedPrompt, sharedPrompt])
+    assert.deepEqual(await articles.locator('.answer').allTextContents(), [sharedAnswer, sharedAnswer])
+    assert.equal(await articles.filter({hasText:'original-model'}).count(), 2)
+    const flowSelection = again.getByLabel('실행 선택', {exact:true})
+    const options = await flowSelection.locator('option').evaluateAll(items => items.map(item => item.value).filter(Boolean))
+    assert.deepEqual(options.sort(), [...runIds].sort())
+    const labels = await flowSelection.locator('option').allTextContents()
+    for (const text of [missingPrompt, missingAnswer]) {
+      assert.ok(labels.every(label => !label.includes(text)))
+      assert.equal(await again.locator('nav, main').filter({hasText:text}).count(), 0)
+    }
+    for (const [index, runId] of runIds.entries()) {
+      await flowSelection.selectOption(runId)
+      const detail = again.locator('aside details').filter({hasText:'log-' + runId})
+      await detail.locator('summary').getByText(new RegExp('^' + (index + 1) + ' 토큰')).waitFor()
+      assert.equal(await detail.locator('pre').textContent(), 'log-' + runId)
+      if (missingIds.includes(runId)) {
+        for (const text of [missingPrompt, missingAnswer]) {
+          await again.locator('aside').getByText(text, {exact:true}).waitFor()
+        }
+      }
+    }
+  }
+  await checkRestoredRuns(15)
+  await app.close()
+  const missingDb = new DatabaseSync(join(dir, 'moon.sqlite'))
+  try {
+    missingDb.prepare('INSERT INTO messages(messageId,sessionId,project,prompt,response) VALUES(?,?,?,?,?)')
+      .run('missing-original', sessionId, project, missingPrompt, missingAnswer)
+    const insert = missingDb.prepare('INSERT INTO runs(id,snapshot) VALUES(?,?)')
+    for (const id of missingIds) {
+      const tokens = runIds.push(id)
+      insert.run(id, JSON.stringify({
+        id, messageId:'missing-original', sessionId, project, status:'completed', createdAt:tokens,
+        provider:'anthropic', modelId:alternate.id, modelName:'derived-model',
+        steps:[{id, name:id, status:'completed', dependsOn:[], startedAt:1,
+          endedAt:2, tokens, logs:['log-' + id]}]
+      }))
+    }
+  } finally { missingDb.close() }
+  await checkRestoredRuns(28)
+  await again.locator('aside').getByRole('button', {name:'에이전트', exact:true}).click()
+  const restoredHistory = again.locator('aside button.queue')
+  await restoredHistory.nth(6).waitFor()
+  assert.equal(await restoredHistory.count(), 7)
+  for (const text of [missingPrompt, missingAnswer]) {
+    assert.equal(await restoredHistory.filter({hasText:text}).count(), 0)
   }
   assert.deepEqual(errors, [])
   console.log('Electron smoke passed')

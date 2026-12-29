@@ -24,13 +24,7 @@ const workspace=create<Workspace>()(persist(()=>({
 const api=window.moon
 const errorText=(e:unknown)=>e instanceof Error?e.message:'처리 중 오류가 발생했습니다.'
 
-function conversationHistory(history:Run[],belongs:(run:Run)=>string){
-  const originals=new Map(history.filter(r=>(r.messageId??r.id)===r.id).map(r=>[r.id,r]))
-  return history.filter(r=>{
-    const original=originals.get(r.messageId??r.id)
-    return !original || original===r || belongs(original)!==belongs(r)
-  })
-}
+const isOriginal=(r:Run)=>(r.messageId??r.id)===r.id
 
 function App(){
   const {sessions,current,owners,sessionModels}=workspace()
@@ -53,9 +47,14 @@ function App(){
   const projects=[...new Set(sessions.map(s=>s.project))]
   const belongs=(r:Run)=>r.sessionId??owners[r.id]??'home'
   const runs=history.filter(r=>belongs(r)===current)
-  const conversations=conversationHistory(history,belongs)
+  const conversations=history.filter(isOriginal)
   const chatRuns=conversations.filter(r=>belongs(r)===current)
   const projectRuns=history.filter(r=>r.project===project || (!r.project && sessions.some(s=>s.project===project && belongs(r)===s.id)))
+  const originals=new Map(projectRuns.filter(isOriginal).map(r=>[r.id,r]))
+  function hasOriginal(item:Run){
+    const original=originals.get(item.messageId??item.id)
+    return !!original && belongs(original)===belongs(item)
+  }
   const run=projectRuns.find(r=>r.id===focus)??runs.at(-1)??projectRuns.at(-1)
   const [defaults,setDefaults]=useState<Record<string,string>>({})
   const selected=sessionModels[current]??''
@@ -182,7 +181,7 @@ function App(){
         <button aria-label="보내기" className="primary push" disabled={!model||unsupported||!draft.trim()||busy}><ArrowUp/></button></div>
       </form>
     </main>
-    <Flow key={current+flowVersion} runs={projectRuns} run={run} pick={pick} models={models}/>
+    <Flow key={current+flowVersion} runs={projectRuns} hasOriginal={hasOriginal} run={run} pick={pick} models={models}/>
     <StatusBar runs={runs}/>
     {editor&&<Agents defaults={defaults} sessionModel={selected} models={models} project={project} current={agent} apply={applyAgent} close={()=>showEditor(false)}/>}
     {settings&&<Models models={models} current={model?.id??''} close={()=>showSettings(false)} select={selectModel}/>}
