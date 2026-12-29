@@ -374,6 +374,40 @@ echo mock-response
   }
   await assert.rejects(again.evaluate(id =>
     window.moon.startRun(id, '잘못된 공급자', 'home', undefined, 'openai'), alternate.id), /공급자/)
+  const selectionRuns = await again.evaluate(() => window.moon.listRuns())
+  const selectionGrants = readGrants()
+  const recordSelection = (modelId, session = secondOther) => again.evaluate(
+    ([id, project, target]) => window.moon.recordSelection(id, project, target),
+    [session.id, session.project, modelId])
+  const listSelections = (session = secondOther) => again.evaluate(
+    ({id, project}) => window.moon.listSelections(id, project), session)
+  assert.deepEqual(await listSelections(), [])
+  const selections = []
+  for (const target of [model, alternate]) {
+    const selection = await recordSelection(target.id)
+    assert.ok(Number.isSafeInteger(selection.createdAt) && selection.createdAt > 0)
+    assert.deepEqual(selection, {
+      sessionId: secondOther.id, project: secondOther.project, modelId: target.id,
+      modelName: target.model, provider: target.provider, createdAt: selection.createdAt
+    })
+    selections.push(selection)
+  }
+  assert.ok(selections[0].createdAt <= selections[1].createdAt)
+  assert.deepEqual(await listSelections(), selections)
+  assert.deepEqual(readGrants(), selectionGrants)
+  for (const invalid of [
+    {...secondOther, project: '내 프로젝트'}, {...secondOther, id: 'missing'},
+    {...secondOther, project: undefined}, {...secondOther, id: 42}
+  ]) {
+    await assert.rejects(recordSelection(model.id, invalid), /세션|프로젝트/)
+    await assert.rejects(listSelections(invalid), /세션|프로젝트/)
+  }
+  await assert.rejects(recordSelection('missing-model'), /모델|연결|선택/)
+  await assert.rejects(recordSelection(' '), /모델/)
+  assert.deepEqual(await listSelections(), selections)
+  assert.deepEqual(readGrants(), selectionGrants)
+  assert.deepEqual(await again.evaluate(() => window.moon.listRuns()), selectionRuns)
+
   await automatic('home', '전환 전 자동 선택')
   assert.equal(await lastInput(), '전환 전 자동 선택')
   await picker.selectOption(alternate.id)
@@ -401,6 +435,7 @@ echo mock-response
   await app.close()
   again = await open()
   assert.deepEqual(readGrants(), grants)
+  assert.deepEqual(await listSelections(), selections)
   await installMock()
   const snapshots = await again.evaluate(() => window.moon.listRuns())
   for (const [prompt, provider] of [['기본 A 첫 요청','openai'], ['자동 B 첫 요청','anthropic']]) {

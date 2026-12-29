@@ -6,6 +6,8 @@ const moon: Moon = {
   saveModel: input => ipcRenderer.invoke('models:save', input),
   removeModel: id => ipcRenderer.invoke('models:remove', id),
   testModel: (id, generate = false) => ipcRenderer.invoke('models:test', id, generate),
+  recordSelection: (sessionId, project, modelId) => ipcRenderer.invoke('runs:recordSelection', sessionId, project, modelId),
+  listSelections: (sessionId, project) => ipcRenderer.invoke('runs:listSelections', sessionId, project),
   listRuns: (sessionId, expectedProject) => ipcRenderer.invoke('runs:list', sessionId, expectedProject),
   listSessions: () => ipcRenderer.invoke('sessions:list'),
   createSession: project => ipcRenderer.invoke('sessions:create', project),
