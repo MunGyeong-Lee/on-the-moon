@@ -1,3 +1,4 @@
+import { Changes, RunLimit } from './Changes'
 import { UnknownUsage } from './Budget'
 import { Decisions, useDecisions, type DecisionContext } from './Decisions'
 import { useRef, useState } from 'react'
@@ -39,15 +40,16 @@ export function Flow({runs,run,pick,models,hasOriginal,...context}:DecisionConte
     '현재 대화에 결정 요청이 없습니다.',
     '실행을 시작하면 사용한 모델을 확인할 수 있습니다.',
     '이 프로젝트에서 실행 중이거나 대기 중인 요청이 없습니다.',
-    '모델 실행 기록에는 파일 변경 정보가 포함되지 않습니다.'
+    '변경사항을 확인할 실행이 없습니다.'
   ]
   return <aside aria-label="프로젝트 작업">
     <header><Icon/><h2>{tabs[tab]}</h2>{tab===0 && selected && <Badge status={selected.status}/>}</header>
     <div className="tabs" role="group" aria-label="작업 보기">{icons.map((Item,i)=><button key={i} aria-pressed={tab===i} aria-label={tabs[i]} title={tabs[i]} onClick={()=>setTab(i)}><Item/>{tabs[i]}{i===1 && pending>0 && <span className="pending" aria-hidden>{pending}</span>}</button>)}</div>
     <section className="scroll" aria-label={tabs[tab]}>
+      {tab===4 && <RunLimit/>}
       {tab===1 && unknown.map(item=><UnknownUsage key={item.id} project={context.project} run={item}/>)}
       {tab===1 && <Decisions {...context} {...decisions} models={models}/>}
-      {tab===1 && (unknown.length || decisions.records.length || decisions.error || !decisions.loaded) ? null : tab===0 && runs.length ? <>
+      {tab===1 && (unknown.length || decisions.records.length || decisions.error || !decisions.loaded) ? null : (tab===0 || tab===4) && runs.length ? <>
         <select ref={element=>{
           if(element && focusSelection.current){
             focusSelection.current=false
@@ -57,7 +59,8 @@ export function Flow({runs,run,pick,models,hasOriginal,...context}:DecisionConte
           {!selected && <option value="" disabled>실행을 선택하세요</option>}
           {runs.map((item,index)=><option key={item.id} value={item.id}>{index+1}. [{states[displayStatus(item.status)][0]}] {hasOriginal(item)?item.prompt.slice(0,60):'실행 '+item.id}</option>)}
         </select>
-        {selected && <RunDetails key={selected.id} run={selected} Badge={Badge}/>}
+        {selected && tab===4 && <Changes key={JSON.stringify([context.project,selected.id,selected.status])} project={context.project} runId={selected.id}/>}
+        {selected && tab===0 && <RunDetails key={selected.id} run={selected} Badge={Badge}/>}
       </> : (tab===2 || tab===3) && visible.length ? visible.map(item=>{
         const model=models.find(candidate=>candidate.id===item.modelId)
         return <button className="queue" key={item.id} onClick={()=>{focusSelection.current=true;pick(item.id);setTab(0)}}>

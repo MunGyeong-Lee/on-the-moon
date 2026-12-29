@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process'
+import { createWorktree } from '../src/main/infrastructure/git/worktrees.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { _electron as electron } from 'playwright-core'
 import { mkdtemp, readFile, realpath, writeFile, rm } from 'node:fs/promises'
@@ -248,6 +250,25 @@ echo mock-response
   }
 
   await app.close()
+  const git = (...args) => execFileSync('git', ['-c','core.hooksPath=/dev/null',...args],{
+    cwd: changedFolder, env:{HOME:dir, PATH:process.env.PATH, GIT_CONFIG_NOSYSTEM:'1'}
+  })
+  git('init','-q')
+  const baseFile = join(changedFolder,'shared.txt')
+  await writeFile(baseFile,'before')
+  git('add','shared.txt')
+  git('-c','user.name=Fixture','-c','user.email=test@example.invalid','commit','-qm','fixture')
+  await writeFile(join(changedFolder,'unrelated'),'keep')
+  const reviewDb = new DatabaseSync(join(dir,'moon.sqlite'))
+  const reviewIds = originalRuns.map(run=>run.id)
+  try {
+    for (const [i, runId] of reviewIds.entries()) {
+      const tree = await createWorktree(changedFolder,join(dir,'isolated-work'))
+      await writeFile(join(tree.path,'shared.txt'),'pending-'+i)
+      reviewDb.prepare('INSERT INTO pending_reviews(runId,project,root,path,base) VALUES(?,?,?,?,?)')
+        .run(runId,'내 프로젝트',changedFolder,tree.path,tree.base)
+    }
+  } finally { reviewDb.close() }
   function readUsage() {
     const storage = new DatabaseSync(join(dir, 'moon.sqlite'), { readOnly: true })
     try {
@@ -357,7 +378,42 @@ echo mock-response
   assert.match(await again.locator('footer').innerText(),/토큰 미제공/)
   assert.equal(await again.locator('main article').count(),0)
   await again.getByRole('button',{name:'변경사항',exact:true}).click()
-  await again.locator('aside').getByText(/파일 변경 정보/).waitFor()
+  const concurrency = again.getByLabel('동시 실행 수',{exact:true})
+  await again.waitForFunction(()=>document.querySelector('aside input')?.value==='2')
+  await concurrency.fill('3')
+  await again.getByRole('button',{name:'한도 저장'}).click()
+  await again.getByText('동시 실행 한도 3개 저장됨').waitFor()
+  await concurrency.fill('2')
+  await again.getByRole('button',{name:'한도 저장'}).click()
+  await again.getByText('동시 실행 한도 2개 저장됨').waitFor()
+  const changePicker = again.getByLabel('실행 선택',{exact:true})
+  const sidePanel = again.locator('aside')
+  const actionButton = name => sidePanel.getByRole('button',{name,exact:true})
+  await changePicker.selectOption(reviewIds[0])
+  await sidePanel.getByText(/수정 줄 겹침/).waitFor()
+  await sidePanel.locator('pre').filter({hasText:'pending-0'}).waitFor()
+  await actionButton('반영').click()
+  await actionButton('반영 확인').click()
+  await sidePanel.getByText(/반영 실패/).waitFor()
+  assert.equal(await readFile(baseFile,'utf8'),'before')
+  await changePicker.selectOption(reviewIds[1])
+  await sidePanel.locator('pre').filter({hasText:'pending-1'}).waitFor()
+  await actionButton('폐기').click()
+  await actionButton('취소').click()
+  await actionButton('폐기').click()
+  await actionButton('폐기 확인').click()
+  await sidePanel.getByText('변경사항을 폐기했습니다.').waitFor()
+  assert.equal(await readFile(baseFile,'utf8'),'before')
+  await changePicker.selectOption(reviewIds[0])
+  await sidePanel.locator('pre').filter({hasText:'pending-0'}).waitFor()
+  await actionButton('반영').click()
+  await actionButton('반영 확인').click()
+  await sidePanel.getByText('변경사항을 반영했습니다.').waitFor()
+  assert.equal(await readFile(baseFile,'utf8'),'pending-0')
+  assert.equal(await readFile(join(changedFolder,'unrelated'),'utf8'),'keep')
+  await changePicker.selectOption(reviewIds[1])
+  await sidePanel.getByText('변경된 파일이 없습니다.').waitFor()
+  await again.evaluate(()=>window.moon.orchestration.setLimit(3))
   assert.equal(await again.evaluate(async () => (await window.moon.listRuns()).at(-1).id), id)
   assert.equal(await again.evaluate(async () => (await window.moon.listModels())[0].id), model.id)
   assert.equal(await again.evaluate(async()=> (await window.moon.listAgents('내 프로젝트'))[0].modelId),next.id)
