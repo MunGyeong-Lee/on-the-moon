@@ -1124,6 +1124,53 @@ esac
     assert.equal((await again.evaluate(name=>window.moon.decisions.settings(name),project)).selfDrive,false)
   }
   await app.close()
+  {
+    const restartDir = join(dir,'resume-restart')
+    const before = await open(restartDir)
+    const modelId = await before.evaluate(async () => (await window.moon.saveModel({
+      provider:'openai', mode:'cli', model:'resume-test', temperature:0.5, maxTokens:200
+    })).id)
+    const count = await cliCalls()
+    const holdFile = join(dir,'codex.hold')
+    await writeFile(holdFile,'')
+    const ids = []
+    try {
+      for (const prompt of ['호출 시작됨','유지할 작업','선택할 작업']) {
+        ids.push(await before.evaluate(([id,text])=>window.moon.startRun(id,text,'home'),[modelId,prompt]))
+      }
+      await before.locator('footer').getByText('대기 2건').waitFor()
+      const deadline = Date.now()+4000
+      while(await cliCalls()===count && Date.now()<deadline) await delay(25)
+      assert.equal(await cliCalls(),count+1)
+      await app.close()
+    } finally { await rm(holdFile,{force:true}) }
+    const after = await open(restartDir)
+    const item = text => after.getByRole('region',{name:'미완료 작업'}).filter({hasText:text})
+    await item('호출 시작됨').getByText(/호출 여부와 실행 기록/).waitFor()
+    assert.equal(await item('호출 시작됨').getByRole('button').count(),0)
+    const records = () => after.evaluate(()=>window.moon.listRuns())
+    const states = rows => ids.map(id=>rows.find(r=>r.id===id)?.resumeState)
+    assert.deepEqual(states(await records()),['review','ready','ready'])
+    assert.equal(await cliCalls(),count+1)
+    const duplicate = () => after.evaluate(id=>window.moon.resumeRun(id,'home','내 프로젝트'),ids[2])
+    await item('선택할 작업').getByRole('button',{name:'작업 재개'}).evaluate(button=>{
+      button.click()
+      button.click()
+    })
+    await assert.rejects(duplicate())
+    const end = Date.now()+6000
+    while ((await records()).find(r=>r.id===ids[2])?.status !== 'completed') {
+      if (Date.now() >= end) assert.fail('선택한 대화 재개 시간 초과')
+      await delay(50)
+    }
+    await assert.rejects(duplicate())
+    await item('유지할 작업').getByRole('button',{name:'작업 재개'}).waitFor()
+    const rows = await records()
+    assert.equal(rows.length,3)
+    assert.deepEqual(states(rows),['review','ready',undefined])
+    assert.equal(await cliCalls(),count+2)
+    await app.close()
+  }
   const budgetDir = join(dir, 'budget-restart')
   const setup = await open(budgetDir)
   const daily = { project: null, period: 'day', unit: 'usd', enabled: true, amount: 5, thresholds: [65, 100] }

@@ -77,6 +77,7 @@ export interface Moon {
  listAgents(project:string):Promise<Agent[]>
  saveAgent(project:string,agent:Agent):Promise<Agent>
  startRun(modelId:string,prompt:string,sessionId?:string,agent?:Agent|string,manualProvider?:Provider,expectedProject?:string):Promise<string>
+ resumeRun(id:string,sessionId:string,project:string):Promise<void>
  cancelRun(id:string):Promise<void>
  onChanged(cb:()=>void):()=>void
 }
