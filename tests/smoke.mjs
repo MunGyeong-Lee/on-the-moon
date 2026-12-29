@@ -1224,6 +1224,35 @@ esac
     await turn('잘못된 구조','invalid',2)
     assert.equal(editCalls,1)
     editCalls=0
+    const setPolicy=(selfDrive,allowed,preset)=>view.evaluate(async([id,selfDrive,allowed,preset])=>{
+      const name='내 프로젝트'
+      const policy=await window.moon.decisions.settings(name)
+      policy.selfDrive=selfDrive
+      policy.allowedModelIds=allowed?[id]:[]
+      policy.presets.openai=preset
+      await window.moon.decisions.saveSettings(name,policy)
+    },[id,selfDrive,allowed,preset])
+    const create='로그인 화면을 세션 인증으로 구현해줘.'
+    await setPolicy(true,false,'fullAccess')
+    await turn(create,'create',3)
+    await cards.filter({hasText:'보류'}).nth(1).waitFor()
+    const records=()=>view.evaluate(()=>window.moon.decisions.list('home'))
+    assert.equal((await records()).filter(r=>r.kind==='configure').length,1)
+    await view.locator('.decision').filter({hasText:'허용 모델 목록이 비어'}).waitFor()
+    await setPolicy(true,true,'fullAccess')
+    await turn(create,'create',4)
+    await cards.filter({hasText:'보류'}).nth(2).waitFor()
+    assert.equal((await records()).filter(r=>r.kind==='configure').length,2)
+    assert.equal(editCalls,0)
+    await view.locator('.decision').filter({hasText:'예상 비용 정보가 미제공'}).waitFor()
+    await setPolicy(false,true,'approveForMe')
+    const root=await turn(create,'create',5)
+    await approval.waitFor()
+    assert.equal(editCalls,0)
+    await view.evaluate(runId=>window.moon.budget.save({project:'내 프로젝트',runId,period:'task',unit:'tokens',amount:1,enabled:true}),root)
+    await approval.getByRole('button',{name:'승인',exact:true}).click()
+    await cards.filter({hasText:'보류'}).nth(3).waitFor()
+    assert.equal(editCalls,0)
     await app.close()
   }
   const budgetDir = join(dir, 'budget-restart')
