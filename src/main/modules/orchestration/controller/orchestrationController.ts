@@ -1,4 +1,4 @@
-import type { ChangeReview, ReviewAction } from '../../../../shared'
+import type { ChangeReview, InboxReport, ReviewAction } from '../../../../shared'
 import type { Handle } from '../../../common/ipc'
 
 interface ReviewService {
@@ -16,9 +16,20 @@ function token(value: unknown, field: string): string {
 }
 
 export function registerOrchestrationController(handle: Handle, runs: ReviewService,
-  edit: (project:string, rootId:string) => Promise<void>) {
+  edit: {
+    request(project: string, rootId: string): Promise<void>
+    pendingReports(project: string): InboxReport[]
+    markProcessed(project: string, id: number): boolean
+  }) {
+  handle('orchestration:pendingReports', (project: unknown) =>
+    edit.pendingReports(token(project, '프로젝트')))
+  handle('orchestration:markProcessed', (project: unknown, id: unknown) => {
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1)
+      throw new Error('잘못된 보고 ID입니다.')
+    return edit.markProcessed(token(project, '프로젝트'), id)
+  })
   handle('orchestration:edit', (project:unknown, rootId:unknown) =>
-    edit(token(project, '프로젝트'), token(rootId, '원본 요청')))
+    edit.request(token(project, '프로젝트'), token(rootId, '원본 요청')))
   handle('orchestration:limit', () => runs.limit())
   handle('orchestration:setLimit', (value: unknown) => {
     if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1)
