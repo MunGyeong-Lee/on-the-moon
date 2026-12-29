@@ -13,7 +13,21 @@ export type { DecisionSettings, DecisionAnswer, DecisionRecord, PermissionPreset
 import type { BudgetAlert, BudgetLimit, BudgetSummary } from './main/modules/budget/dto/budget'
 export type { BudgetAlert, BudgetLimit, BudgetSummary } from './main/modules/budget/dto/budget'
 
+export type ReviewAction = 'apply' | 'discard'
+export interface ChangeReview {
+  revision: string
+  changes: { path: string; diff: string }[]
+  conflicts: { path: string; lineOverlap: boolean; runId: string }[]
+}
+
 export interface Moon {
+  orchestration: {
+    limit(): Promise<number>
+    setLimit(value: number): Promise<void>
+    /** Rejects for unknown tasks. A valid review may contain no changes. */
+    review(project: string, runId: string): Promise<ChangeReview | null>
+    finish(project: string, runId: string, revision: string, action: ReviewAction): Promise<void>
+  }
   workspace: {
     get(project: string): Promise<string | null>
     choose(project: string): Promise<string | null>

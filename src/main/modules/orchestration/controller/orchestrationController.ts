@@ -1,0 +1,41 @@
+import type { ChangeReview, ReviewAction } from '../../../../shared'
+import type { Handle } from '../../../common/ipc'
+
+interface ReviewService {
+  list(): { id:string; project?:string }[]
+  limit(): number
+  setLimit(value: number): void
+  reviewChanges(project: string, runId: string): Promise<ChangeReview | null>
+  finishReview(project: string, runId: string, revision: string, action: ReviewAction): Promise<void>
+}
+
+function token(value: unknown, field: string): string {
+  if (typeof value !== 'string' || !value.trim() || value.includes('\0'))
+    throw new Error('잘못된 ' + field + ' 입력입니다.')
+  return value
+}
+
+export function registerOrchestrationController(handle: Handle, runs: ReviewService) {
+  handle('orchestration:limit', () => runs.limit())
+  handle('orchestration:setLimit', (value: unknown) => {
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1)
+      throw new Error('동시 실행 한도는 양의 정수여야 합니다.')
+    runs.setLimit(value)
+  })
+  handle('orchestration:review', async (project: unknown, runId: unknown): Promise<ChangeReview | null> => {
+    const review = await runs.reviewChanges(token(project, '프로젝트'), token(runId, '작업 ID'))
+    if (!review) {
+      if (runs.list().some(run => run.project === project && run.id === runId)) return null
+      throw new Error('검토할 작업을 찾을 수 없습니다.')
+    }
+    return {
+      revision: review.revision,
+      changes: review.changes.map(({ path, diff }) => ({ path, diff })),
+      conflicts: review.conflicts.map(({ path, lineOverlap, runId }) => ({ path, lineOverlap, runId }))
+    }
+  })
+  handle('orchestration:finish', (project: unknown, runId: unknown, revision: unknown, action: unknown) => {
+    if (action !== 'apply' && action !== 'discard') throw new Error('잘못된 변경 처리 선택입니다.')
+    return runs.finishReview(token(project, '프로젝트'), token(runId, '작업 ID'), token(revision, '검토 버전'), action)
+  })
+}

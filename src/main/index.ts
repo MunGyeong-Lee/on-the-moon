@@ -24,6 +24,7 @@ import { registerBudgetController } from './modules/budget/controller/budgetCont
 import { createMetrics } from './modules/metrics/service/metricsService'
 import { createMetricsRepository } from './modules/metrics/repository/metricsRepository'
 import { registerExecutionController } from './modules/execution/controller/executionController'
+import { registerOrchestrationController } from './modules/orchestration/controller/orchestrationController'
 
 import { createDecisionStore } from './modules/decision/service/decisionService'
 import { registerDecisionController } from './modules/decision/controller/decisionController'
@@ -94,6 +95,7 @@ else {
     registerModelController(handle, providers, changed)
     registerDecisionController(handle, decisions, changed)
     registerExecutionController(handle, runs)
+    registerOrchestrationController(handle, runs)
     function originalTask(project: string | null, id: string) {
       if (!id) return id
       const run = runs.list().find(candidate => candidate.id === id)
