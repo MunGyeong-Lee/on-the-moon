@@ -477,6 +477,21 @@ echo mock-response
     }
   }
   await checkRestoredRuns(15)
+  const generationCases = [
+    {model:'gpt-4o', temperature:0.2, maxTokens:128},
+    {model:'gpt-4o-mini', temperature:0.7, maxTokens:256}
+  ]
+  await again.getByRole('button',{name:/모델 설정/}).first().click()
+  const generationDialog = again.getByRole('dialog')
+  for (const {model, temperature, maxTokens} of generationCases) {
+    await generationDialog.getByText('모델 추가').click()
+    await generationDialog.getByLabel('모델 ID').fill(model)
+    await generationDialog.locator('[name=key]').fill('test-only-key')
+    await generationDialog.locator('[name=temp]').fill(String(temperature))
+    await generationDialog.locator('[name=tokens]').fill(String(maxTokens))
+    await generationDialog.getByText('저장 및 적용').click()
+    await generationDialog.getByText(/저장한 모델/).waitFor()
+  }
   await app.close()
   const missingDb = new DatabaseSync(join(dir, 'moon.sqlite'))
   try {
@@ -501,6 +516,35 @@ echo mock-response
   for (const text of [missingPrompt, missingAnswer]) {
     assert.equal(await restoredHistory.filter({hasText:text}).count(), 0)
   }
+  await app.evaluate(() => {
+    globalThis.generationBodies = []
+    globalThis.fetch = async (_url, options) => {
+      globalThis.generationBodies.push(JSON.parse(options.body))
+      return {ok:true, json:async()=>({choices:[{message:{content:'mock-response'}}]})}
+    }
+  })
+  const savedGenerationModels = await again.evaluate(() => window.moon.listModels())
+  await again.getByRole('button',{name:/모델 설정/}).first().click()
+  const restoredSettings = again.getByRole('dialog')
+  for (const {model, temperature, maxTokens} of generationCases) {
+    const target = savedGenerationModels.find(item => item.model === model)
+    await restoredSettings.locator('nav button').filter({hasText:model + 'OpenAI'}).click()
+    assert.equal(await restoredSettings.locator('[name=temp]').inputValue(), String(temperature))
+    const tokens = restoredSettings.locator('[name=tokens]')
+    assert.equal(await tokens.inputValue(), String(maxTokens))
+    await tokens.fill('-1')
+    await restoredSettings.getByText('저장 및 적용').click()
+    assert.ok(await tokens.evaluate(input => input.validity.rangeUnderflow))
+    await assert.rejects(again.evaluate(item => window.moon.saveModel({...item, maxTokens:-1}), target), /생성 설정/)
+    assert.deepEqual(await again.evaluate(() => window.moon.listModels()), savedGenerationModels)
+  }
+  assert.deepEqual(await app.evaluate(() => globalThis.generationBodies), [])
+  for (const {model} of generationCases) {
+    await again.evaluate(id => window.moon.testModel(id, true), savedGenerationModels.find(item => item.model === model).id)
+  }
+  assert.deepEqual(await app.evaluate(() => globalThis.generationBodies.map(
+    ({model, temperature, max_completion_tokens}) => ({model, temperature, maxTokens:max_completion_tokens})
+  )), generationCases)
   assert.deepEqual(errors, [])
   console.log('Electron smoke passed')
 } finally {
