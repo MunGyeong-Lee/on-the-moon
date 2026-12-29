@@ -17,6 +17,7 @@ export type BudgetAlert = {
 export type BudgetSummary = {
   limit: BudgetLimit
   used: number | null
+  unknownCalls?: string[]
   alerts: BudgetAlert[]
   reason: 'limit' | 'unknown' | null
 }
