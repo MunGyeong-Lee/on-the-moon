@@ -41,6 +41,15 @@ fi
 echo mock-response
 `, { mode: 0o700 })
   const page = await open()
+  const readLimit = view => view.evaluate(() => window.moon.orchestration.limit())
+  assert.equal(await readLimit(page), 3)
+  await page.evaluate(() => window.moon.orchestration.setLimit(2))
+  assert.equal(await readLimit(page), 2)
+  await assert.rejects(page.evaluate(() => window.moon.orchestration.setLimit(0)), /한도/)
+  assert.equal(await readLimit(page), 2)
+  await assert.rejects(page.evaluate(() => window.moon.orchestration.review('내 프로젝트', 'missing')), /작업을 찾을 수/)
+  await assert.rejects(page.evaluate(() => window.moon.orchestration.review('내 프로젝트')), /작업 ID/)
+  await assert.rejects(page.evaluate(() => window.moon.orchestration.finish('내 프로젝트', 'missing', 'rev', 'other')), /선택/)
   assert.equal(await app.evaluate(({ app }) => app.getPath('userData')), dir)
   const firstFolder = await mkdtemp(join(dir, '첫 폴더-'))
   const changedFolder = await mkdtemp(join(dir, '변경 폴더-'))
@@ -292,6 +301,7 @@ echo mock-response
   let again = await open()
   await expectFolder(again, changedFolder)
   assert.equal(await again.evaluate(() => window.moon.workspace.get('새 프로젝트')), otherFolder)
+  assert.equal(await readLimit(again), 2)
   {
     await again.getByRole('button', {name:'예산 설정'}).click()
     const panel = again.getByRole('dialog', {name:'예산 설정'})
