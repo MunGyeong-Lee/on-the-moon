@@ -34,7 +34,20 @@ export function createRuns(
   reviews?: ReviewStorage,
   recognizeIntent = false
 ) {
+  function isLegacyInterruption(run: Run) {
+    return run.status === 'cancelled' && !run.resumeState && run.steps.some(step => {
+      const reason = step.logs?.at(-1)
+      return step.status === 'cancelled' && (reason === '앱 종료로 중단' || reason === '이전 세션 종료로 중단')
+    })
+  }
+
   function list(sessionId?: string, expectedProject?: string) {
+    // Show old interruptions for review without writing inferred state into the snapshot.
+    return scopedRuns(sessionId, expectedProject).map(run =>
+      isLegacyInterruption(run) ? { ...run, resumeState: 'review' as const } : run)
+  }
+
+  function scopedRuns(sessionId?: string, expectedProject?: string) {
     if (sessionId === undefined) {
       if (expectedProject !== undefined) throw new Error('대화 세션이 없습니다.')
       return repo.list()
@@ -331,7 +344,8 @@ export function createRuns(
   function interrupted(id: string, sessionId: string, project: string) {
     if (closed) throw new Error('실행 큐가 종료되었습니다.')
     validateSelectionSession(sessionId, project)
-    const run = list(sessionId, project).find(item => item.id === id)
+    const run = scopedRuns(sessionId, project).find(item => item.id === id)
+    if (run && isLegacyInterruption(run)) return run
     if (!run?.resumeState || run.status !== 'cancelled') throw new Error('재개할 수 없는 실행입니다.')
     return run
   }
@@ -340,10 +354,11 @@ export function createRuns(
     const run = interrupted(id, sessionId, project)
     const review = await localTasks.review(project, id)
     const last = run.steps.filter(step => Number.isFinite(step.startedAt)).at(-1)
-    const state = checkpoint(run)
+    const state = run.resumeState ? checkpoint(run) : 'review'
     return {
       state: review || state !== run.resumeState ? 'review' : state,
-      lastStep: last ? last.name + (last.status === 'completed' ? ' 완료' : ' 중단 · 완료 여부 미확인') : '호출 전 대기',
+      lastStep: !run.resumeState ? '이전 버전의 중단 기록입니다. 호출 여부를 확인할 수 없어 재개를 보류합니다. CLI 모델을 확인하세요.'
+        : last ? last.name + (last.status === 'completed' ? ' 완료' : ' 중단 · 완료 여부 미확인') : '호출 전 대기',
       files: review?.changes.map(change => change.path) ?? [],
       conflicts: review?.conflicts.length ?? 0
     }
@@ -351,6 +366,7 @@ export function createRuns(
 
   function resume(id: string, sessionId: string, project: string) {
     const run = interrupted(id, sessionId, project)
+    if (!run.resumeState) throw new Error('이전 중단 기록의 호출 여부를 확인할 수 없어 재개를 보류합니다.')
     const state = checkpoint(run)
     if (state === 'review' || run.resumeState !== state || reviews?.repository.all().some(row => row.runId === id))
       throw new Error('재개할 수 없는 실행입니다. 이력과 격리 변경을 확인하세요.')
