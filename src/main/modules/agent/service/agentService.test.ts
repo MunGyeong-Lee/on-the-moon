@@ -13,7 +13,7 @@ it('isolates temporary roles and restores saved assignments without invalid repl
   const projects = createProjects(createProjectRepository(db))
   projects.ensure('A')
   projects.ensure('B')
-  const models=()=>['a','b'].map(id=>({id,model:id,provider:'openai',mode:'api'} as Model))
+  const models=()=>['a','b'].map(id=>({id,model:id,provider:'openai',mode:'cli'} as Model))
   const store=createAgents(createAgentRepository(db), projects, models)
   const temp:Agent={role:'검수',modelId:'',effort:'default'}
   expect(store.resolve('A',temp,'a').modelId).toBe('a')
