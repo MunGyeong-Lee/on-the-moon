@@ -201,7 +201,7 @@ function App(){
         {chatRuns.length===0?<div className="welcome">
           <div className="orbit"><MoonStar/></div>
           <h1>{!ready?'기록을 불러오는 중…':model?'무엇을 함께 할까요?':models.length?'실행 모델을 선택하세요':'첫 모델을 연결하세요'}</h1>
-          <p>{model?'아래에 요청을 입력하면 오른쪽에서 작업 흐름을 확인할 수 있어요.':models.length?'아래에서 이 대화에 사용할 모델을 선택하세요.':'OpenAI, Anthropic, Gemini 중 하나를 선택해 API 또는 CLI로 대화를 시작하세요.'}</p>
+          <p>{model?'아래에 요청을 입력하면 오른쪽에서 작업 흐름을 확인할 수 있어요.':models.length?'아래에서 이 대화에 사용할 모델을 선택하세요.':'Mac에 설치된 Codex, Claude Code 또는 Gemini CLI로 대화를 시작하세요.'}</p>
           {ready&&!models.length&&<button className="primary" onClick={()=>showSettings(true)}><Plus/>모델 추가</button>}
         </div>:chatRuns.map(r=><article key={r.id}>
           <div className="prompt">{r.prompt}</div>
@@ -227,14 +227,14 @@ function App(){
         </section>
       </details>
       <form className="composer" onSubmit={e=>{e.preventDefault();void send()}}>
-        {ready&&modelId&&!model&&<div role="alert">연결이 삭제되었습니다. {agent.modelId?'현재 역할에서 역할 모델을':'실행 모델을'} 다시 선택하세요.</div>}
+        {ready&&modelId&&!model&&<div role="alert">이 연결은 사용할 수 없습니다. {agent.modelId?'에이전트 설정에서 역할 모델을':'실행 모델을'} CLI 모델로 다시 선택하세요.</div>}
         {unsupported&&<div role="alert">이 모델은 현재 추론 강도를 지원하지 않습니다. 현재 역할에서 강도를 다시 선택하세요.</div>}
         <textarea ref={composer} rows={3} aria-label="요청" disabled={busy} placeholder="메시지를 입력하세요" value={draft} onChange={e=>setDrafts({...drafts,[current]:e.target.value})} onKeyDown={e=>{
           if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing&&e.keyCode!==229){e.preventDefault();void send()}
         }}/>
         <div className="row"><button type="button" aria-label="현재 역할" onClick={()=>showEditor(true)}><Bot/>{agent.role}</button>{models.length?<select aria-label="실행 모델" disabled={savingSelection||!!agent.modelId} value={agent.modelId||selected} onChange={e=>void choose(e.target.value)}>
-          <option value="">{defaultModel?'앱 기본값 · '+label(defaultModel):defaultId?'삭제된 앱 기본 모델':'모델 선택'}</option>
-          {(agent.modelId||selected)&&!model&&<option disabled value={modelId}>삭제된 모델</option>}
+          <option value="">{defaultModel?'앱 기본값 · '+label(defaultModel):defaultId?'사용할 수 없는 앱 기본 모델':'모델 선택'}</option>
+          {(agent.modelId||selected)&&!model&&<option disabled value={modelId}>사용할 수 없는 모델</option>}
           {models.map(m=><option key={m.id} value={m.id}>{label(m)}</option>)}
         </select>:<button type="button" onClick={()=>showSettings(true)}><Settings2/>모델 설정</button>}
         <button aria-label="보내기" className="primary push" disabled={savingSelection||!model||unsupported||!draft.trim()||busy}><ArrowUp/></button></div>
