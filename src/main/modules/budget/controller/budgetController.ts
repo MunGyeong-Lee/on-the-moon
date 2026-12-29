@@ -28,5 +28,11 @@ export function registerBudgetController(
   })
   handle('budget:summary', (project: unknown, runId: unknown) =>
     budget.summary(identifier(project), runId === '' ? '' : identifier(runId)))
+  handle('budget:correct', (callId: unknown, unit: unknown, value: unknown) => {
+    if ((unit !== 'tokens' && unit !== 'usd' && unit !== 'subscription') || typeof value !== 'number')
+      throw new Error('보정할 단위와 사용량을 확인하세요.')
+    budget.correct(identifier(callId), unit, value)
+    changed()
+  })
   handle('budget:resume', (runId: unknown) => resume(identifier(runId)))
 }

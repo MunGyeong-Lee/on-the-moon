@@ -6,6 +6,7 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import type { Usage } from '../../metrics/dto/usage'
 import { createMetricsRepository } from '../../metrics/repository/metricsRepository'
 import { createMetrics } from '../../metrics/service/metricsService'
+import { registerBudgetController } from '../controller/budgetController'
 import { createBudget } from './budgetService'
 
 const now = Date.UTC(2026, 1, 2, 12)
@@ -27,7 +28,7 @@ function setup() {
     db = new DatabaseSync(path)
     const metrics = createMetrics(createMetricsRepository(db))
     const budget = createBudget(db, metrics, changed)
-    return { ...budget, changed, record: metrics.record, open,
+    return { ...budget, budget, raw: metrics.list, changed, record: metrics.record, open,
       check: (mode: Usage['mode'] = 'api') => budget.check('p', 'r', mode, now) }
   }
   return open()
@@ -139,4 +140,48 @@ it('reports applicable limits without consuming notifications', () => {
   expect(b.changed).not.toHaveBeenCalled()
   expect(b.check()).toBe('limit')
   expect(b.changed).toHaveBeenCalledTimes(2)
+})
+
+it('persists corrections separately and rechecks every applicable limit', () => {
+  const b = setup()
+  b.save(limit)
+  b.save({ ...limit, period: 'month', unit: 'usd' })
+  b.save({ ...limit, period: 'task', project: 'p', runId: 'r', amount: 5 })
+  b.record({ ...api, tokens: null, estimatedCostUsd: null })
+  b.record({ ...api, callId: 'b', tokens: null, estimatedCostUsd: 0 })
+  const original = b.raw()
+  expect(b.summary('p', 'r', now).find(row => row.limit.unit === 'usd')?.unknownCalls).toEqual(['a'])
+  b.correct('a', 'tokens', 5)
+  expect(b.check()).toBe('limit')
+  b.save({ ...limit, period: 'task', project: 'p', runId: 'r', amount: 6 })
+  expect(b.check()).toBe('unknown')
+  b.correct('b', 'tokens', 0)
+  expect(b.check()).toBe('unknown')
+  b.correct('a', 'usd', 0.25)
+  const restored = b.open()
+  expect(restored.check()).toBeNull()
+  expect(restored.raw()).toEqual(original)
+  expect(restored.summary('p', 'r', now).map(row => row.used).sort()).toEqual([0.25, 5, 5])
+  expect(() => restored.correct('a', 'tokens', 0)).toThrow()
+})
+
+it('rejects invalid or known values and never resumes from correction IPC', () => {
+  const b = setup()
+  b.record({ ...api, mode: 'cli', estimatedCostUsd: null, subscriptionUnits: null })
+  b.record({ ...api, callId: 'b', tokens: null })
+  b.save({ ...limit, unit: 'subscription' })
+  const resume = vi.fn()
+  const changed = vi.fn()
+  const handlers = new Map<string, Function>()
+  registerBudgetController((name, handler) => handlers.set(name, handler), b.budget, resume, changed)
+  const correct = handlers.get('budget:correct')!
+  for (const args of [['a', 'tokens', 1], ['a', 'usd', 1], ['missing', 'tokens', 1],
+    ['b', 'tokens', 1.5], ['b', 'tokens', -1], ['b', 'tokens', Infinity], ['b', 'tokens', NaN],
+    ['b', 'tokens', '0'], ['b', 'invalid', 0], [' ', 'tokens', 0]])
+    expect(() => correct(...args)).toThrow()
+  expect(changed).not.toHaveBeenCalled()
+  correct('a', 'subscription', 100)
+  expect(changed).toHaveBeenCalledTimes(1)
+  expect(resume).not.toHaveBeenCalled()
+  expect(b.check('cli')).toBe('limit')
 })
