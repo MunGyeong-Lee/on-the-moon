@@ -116,7 +116,7 @@ it('keeps independent roots and routes each decision ID through the store', asyn
       INSERT INTO projects VALUES ('p');
       CREATE TABLE sessions(id TEXT PRIMARY KEY, project TEXT);
       INSERT INTO sessions VALUES ('s','p')`)
-    const list = () => [{ id:'m', provider:'openai' as const, mode:'api' as const }]
+    const list = () => [{ id:'m', provider:'openai' as const, mode:'cli' as const }]
     const store = createDecisionStore(db, list)
     const repo = createExecutionRepository(db)
     const roots = ['original','independent']

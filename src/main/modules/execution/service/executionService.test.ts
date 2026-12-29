@@ -308,7 +308,7 @@ it.each(['', 'a'])('retains same-provider turns for default or auto-applied sele
   const projects = createProjects(createProjectRepository(db))
   projects.ensure('A')
   const store = createAgents(createAgentRepository(db), projects, () => list().map(model => ({
-    ...model, model: model.id, mode: 'api', temperature: 0, maxTokens: 100, hasKey: true
+    ...model, model: model.id, mode: 'cli', temperature: 0, maxTokens: 100, hasKey: false
   })))
   store.setDefault('대화', selected ? 'b' : 'a')
   const startQueue = () => createRuns(createExecutionRepository(db), { run, list }, changed, sessions, store)
@@ -526,16 +526,7 @@ it('restores ordered selection snapshots without creating runs or granting histo
 
 const execFile = vi.hoisted(() => vi.fn())
 vi.mock('node:child_process', () => ({ execFile }))
-vi.mock('electron', () => ({
-  safeStorage: {
-    isEncryptionAvailable: () => true,
-    getSelectedStorageBackend: () => 'mock',
-    encryptString: (value: string) => Buffer.from(value).reverse(),
-    decryptString: (value: Buffer) => value.reverse().toString()
-  }
-}))
-
-it('records API zero and missing CLI usage against their own calls without credentials', async ({ onTestFinished }) => {
+it('rejects a retired model before queueing and preserves unknown CLI usage', async ({ onTestFinished }) => {
   const directory = mkdtempSync(join(tmpdir(), 'call-usage-'))
   onTestFinished(() => rmSync(directory, { recursive: true, force: true }))
   const path = join(directory, 'moon.db')
@@ -543,13 +534,8 @@ it('records API zero and missing CLI usage against their own calls without crede
   const providers = createProviders(createModelRepository(db), vi.fn())
   const settings = { provider: 'openai' as const, model: 'model-1', temperature: 0.3, maxTokens: 321 }
   const key = 'fixture-only'
-  const apiModel = providers.save({ ...settings, mode: 'api', apiKey: key })
   const cliModel = providers.save({ ...settings, mode: 'cli' })
-  const request = vi.fn().mockResolvedValue({
-    ok: true, json: async () => ({
-      choices: [{ message: { content: 'ok ' + key } }], usage: { total_tokens: 0 }
-    })
-  })
+  const request = vi.fn()
   vi.stubGlobal('fetch', request)
   execFile.mockImplementationOnce((_command, _args, _options, done) => {
     done(null, 'cli answer')
@@ -561,21 +547,22 @@ it('records API zero and missing CLI usage against their own calls without crede
     resolve: (_project, _agent, modelId) => ({ role: '대화', modelId, modelName: settings.model, effort: 'default' })
   }, undefined, metrics)
   try {
-    const apiId = queue.start(apiModel.id, 'first')
+    expect(() => queue.start('retired', 'first')).toThrow(/CLI/)
+    expect(() => queue.startAi('retired', 'first', 'home', {kind:'model'})).toThrow(/CLI/)
     const cliId = queue.start(cliModel.id, 'second')
-    await vi.waitFor(() => expect(queue.list().map(run => run.status)).toEqual(['completed', 'completed']))
-    expect(request).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(queue.list().map(run => run.status)).toEqual(['completed']))
+    expect(request).not.toHaveBeenCalled()
     expect(execFile).toHaveBeenCalledTimes(1)
-    expect(record).toHaveBeenCalledTimes(2)
+    expect(record).toHaveBeenCalledTimes(1)
     expect(JSON.stringify([record.mock.calls, queue.list()])).not.toContain(key)
     queue.close()
     db.close()
     db = new DatabaseSync(path)
     const restored = createMetrics(createMetricsRepository(db)).list()
     const history = createExecutionRepository(db).list()
-    expect(restored).toHaveLength(2)
+    expect(restored).toHaveLength(1)
     for (const [runId, modelId, mode, tokens] of [
-      [apiId, apiModel.id, 'api', 0], [cliId, cliModel.id, 'cli', null]
+      [cliId, cliModel.id, 'cli', null]
     ] as const) {
       const call = history.find(run => run.id === runId)!.steps[1]
       expect(call.tokens).toBe(tokens)
@@ -654,7 +641,7 @@ it.each([false, true])('holds FIFO at exactly 100 percent and resumes once with 
   const policy = createDecisionService(() => ({ selfDrive, allowedModelIds: ['a'] }))
   const run = vi.fn(async () => ({ text: 'ok', tokens: 100 }))
   const queue = createRuns(createExecutionRepository(db),
-    { list: () => [{ id: 'a', provider: 'openai', mode: 'api' }], run },
+    { list: () => [{ id: 'a', provider: 'openai', mode: 'cli' }], run },
     () => {}, sessions, agents, policy, metrics, budget)
   const limit = { project: 'A', period: 'day', unit: 'tokens', enabled: true, amount: 100 } as const
   budget.save(limit)

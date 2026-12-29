@@ -67,7 +67,8 @@ export function createRuns(
 
   function currentModel(modelId: string, manualProvider?: Provider) {
     const model = providers.list().find(candidate => candidate.id === modelId)
-    if (!model || (manualProvider !== undefined && model.provider !== manualProvider))
+    if (!model || model.mode === 'api') throw new Error('CLI 모델을 다시 선택하세요.')
+    if ((manualProvider !== undefined && model.provider !== manualProvider))
       throw new Error('선택한 공급자와 실행 모델이 일치하지 않습니다.')
     return model
   }
@@ -153,9 +154,7 @@ export function createRuns(
               metrics.record({
                 callId: item.id, runId: run.id, project: run.project, modelId: run.modelId,
                 provider: model.provider, createdAt: item.startedAt ?? run.createdAt,
-                ...(model.mode === 'cli'
-                  ? { mode: 'cli' as const, tokens: null, subscriptionUnits: null }
-                  : { mode: 'api' as const, tokens: result.tokens, estimatedCostUsd: null })
+                mode: 'cli', tokens: result.tokens, subscriptionUnits: null
               })
             } catch {
               throw new Error('호출 사용량을 저장하지 못했습니다.')
@@ -195,7 +194,7 @@ export function createRuns(
     if (typeof sessionId !== 'string' || !sessionId.trim()) throw new Error('대화 세션이 없습니다.')
     const { project } = sessions.get(sessionId, expectedProject)
     const { modelId, role, effort, modelName } = agents.resolve(project, agent, id)
-    if (manualProvider !== undefined) currentModel(modelId, manualProvider)
+    currentModel(modelId, manualProvider)
     const run = createRun(modelId, prompt.trim(), { project, sessionId, role, effort, modelName })
     if (validateCall) beforeCall.set(run, validateCall)
     if (manualProvider) selections.set(run, manualProvider)
@@ -210,7 +209,8 @@ export function createRuns(
     expectedProject?: string): DecisionResult & { runId?: string; decisionId?: string; ownerKey?: string } {
     if (closed) throw new Error('실행 큐가 종료되었습니다.')
     const { project } = sessions.get(sessionId, expectedProject)
-    const result = decisions.evaluate(project, request, id, providers.list())
+    currentModel(id)
+    const result = decisions.evaluate(project, request, id, providers.list().filter(m => m.mode !== 'api'))
     const decisionId = randomUUID()
     const target = providers.list().find(model => model.id === (result.modelId ?? id))
     const ownerKey = randomUUID()
@@ -232,7 +232,8 @@ export function createRuns(
       throw new Error('이어갈 수 없는 요청입니다.')
     validateSelectionSession(sessionId, project)
     const request = structuredClone(original)
-    const result = decisions.evaluate(project, request, id, providers.list())
+    currentModel(id)
+    const result = decisions.evaluate(project, request, id, providers.list().filter(m => m.mode !== 'api'))
     const target = currentModel(result.modelId ?? id)
     const binding = { ownerKey, project, prompt, modelId: target.id, provider: target.provider, mode: target.mode }
     const check = decisions.checkContinuation
