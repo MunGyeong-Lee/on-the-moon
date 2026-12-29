@@ -10,8 +10,8 @@ const models = [
   { id: 'b', provider: 'anthropic' },
   { id: 'c', provider: 'gemini' }
 ] as const
-const recommendations = ['gone', 'a', 'b', 'c'].map(modelId => ({ modelId, difficulty: 'high', cost: 'low' }))
-const change = { kind: 'model', recommendations } as const
+const recommendations = ['gone', 'a', 'b', 'c'].map(modelId => ({ modelId, capability: 3, cost: 1 }))
+const change = { kind: 'model', requiredDifficulty: 2, recommendations } as const
 function setup(policy: ProjectPolicy = {}) {
   const db = new DatabaseSync(':memory:')
   onTestFinished(() => db.close())
@@ -68,8 +68,8 @@ it('requires project-specific registered candidates and complete recommendation 
   expect(service.evaluate('B', change, 'a', models).decision).toBe('configure')
   expect(service.evaluate('A', change, 'a', models.slice(0, 1)).decision).toBe('configure')
   expect(service.evaluate('A', change, 'a', models).modelId).toBe('b')
-  for (const entries of [[], recommendations.slice(0, 2), [{ ...recommendations[2], cost: '' }]])
-    expect(service.evaluate('A', { ...change, recommendations: entries }, 'a', models).decision).toBe('waiting')
+  for (const entries of [[], recommendations.slice(0, 2), [{ ...recommendations[2], cost: undefined }]])
+    expect(service.evaluate('A', { ...change, recommendations: entries }, 'a', models).decision).toBe('configure')
   expect(service.evaluate('A', { kind: 'decision' }, 'a', models).decision).toBe('waiting')
   expect(service.evaluate('A', { kind: 'decision', reason: 'agreed scope' }, 'a', models).decision).toBe('ready')
 })
@@ -86,4 +86,22 @@ it('blocks unapproved automatic runs and never grants cross-provider history', a
   await vi.waitFor(() => expect(queue.list().find(item => item.id === result.runId)?.status).toBe('completed'))
   expect(run).toHaveBeenLastCalledWith('b', 'next', expect.any(AbortSignal), 'default')
   expect(repo.allowsHistory('home', 'anthropic')).toBe(false)
+})
+
+it('selects the cheapest capable allowed model without pricing unknowns at zero', () => {
+  const service = createDecisionService(() => ({ selfDrive: true, allowedModelIds: ['b', 'c'] }))
+  const choose = (capability?: number, cost?: number) => service.evaluate('A', {
+    ...change, recommendations: [
+      { modelId: 'a', capability: 4, cost: 0 },
+      { modelId: 'b', capability: 2, cost: 4 },
+      { modelId: 'c', capability, cost }
+    ]
+  }, 'a', models).modelId
+  expect(choose(2, 1)).toBe('c')
+  expect(choose(1, 0)).toBe('b')
+  expect(choose(undefined, 0)).toBe('b')
+  expect(choose(3)).toBe('b')
+  expect(choose(3, NaN)).toBe('b')
+  expect(choose(3, -1)).toBe('b')
+  expect(choose(3, 0)).toBe('c')
 })

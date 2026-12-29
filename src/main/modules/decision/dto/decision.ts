@@ -7,7 +7,8 @@ export type ProjectPolicy = {
 export type DecisionRequest = {
   kind: 'decision' | 'model' | 'execution'
   action?: 'tool' | 'file' | 'edit' | 'command'
-  recommendations?: readonly { modelId: string; difficulty: string; cost: string }[]
+  requiredDifficulty?: number
+  recommendations?: readonly { modelId: string; capability?: number; cost?: number }[]
   reason?: string
 }
 export type DecisionResult = {

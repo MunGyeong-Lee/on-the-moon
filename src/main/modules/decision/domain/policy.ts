@@ -27,8 +27,17 @@ export function selectModel(request: DecisionRequest, policy: ProjectPolicy,
   const allowed = policy.allowedModelIds
   const candidates = registered.filter(id => Array.isArray(allowed) && allowed.includes(id))
   if (!candidates.length) return { decision: 'configure' }
-  // Ranking belongs to the difficulty/cost recommender. Never substitute a default model.
-  const choice = request.recommendations?.find(item =>
-    candidates.includes(item.modelId) && item.difficulty?.trim() && item.cost?.trim())
-  return choice ? { decision: 'ready', modelId: choice.modelId } : { decision: 'waiting' }
+  const required = request.requiredDifficulty
+  if (required === undefined || !Number.isFinite(required) || required < 0) return { decision: 'configure' }
+  let cheapest: string | undefined
+  let minimum = Infinity
+  for (const { modelId, capability, cost } of request.recommendations ?? []) {
+    if (!candidates.includes(modelId) || capability === undefined || !Number.isFinite(capability) ||
+        capability < required || cost === undefined || !Number.isFinite(cost) || cost < 0) continue
+    if (cost < minimum) {
+      minimum = cost
+      cheapest = modelId
+    }
+  }
+  return cheapest ? { decision: 'ready', modelId: cheapest } : { decision: 'configure' }
 }
