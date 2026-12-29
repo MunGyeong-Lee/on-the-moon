@@ -30,7 +30,7 @@ export function createRuns(
   changed: () => void,
   sessions: Pick<ReturnType<typeof createSessions>, 'get'>,
   agents: Pick<ReturnType<typeof createAgents>, 'resolve'>,
-  decisions: ReturnType<typeof createDecisionService> & Partial<Pick<DecisionStore, 'receive' | 'claimContinuation' | 'checkContinuation'>> = createDecisionService(),
+  decisions: ReturnType<typeof createDecisionService> & Partial<Pick<DecisionStore, 'receive' | 'aiOwner' | 'claimContinuation' | 'checkContinuation'>> = createDecisionService(),
   metrics?: Pick<ReturnType<typeof createMetrics>, 'record'>,
   budget?: Pick<ReturnType<typeof createBudget>, 'check'>,
   reviews?: ReviewStorage,
@@ -322,7 +322,7 @@ export function createRuns(
     agent: Agent | string = { role: '대화', modelId: '', effort: 'default' },
     manualProvider?: Provider,
     expectedProject?: string,
-    validateCall?: () => void, ai = false
+    validateCall?: () => void, ai = false, approvedId?: string
   ): string {
     if (closed) throw new Error('실행 큐가 종료되었습니다.')
     if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('메시지를 입력하세요.')
@@ -332,6 +332,7 @@ export function createRuns(
     const { modelId, role, effort, modelName } = agents.resolve(project, agent, id)
     currentModel(modelId, manualProvider)
     const run = createRun(modelId, prompt.trim(), { project, sessionId, role, effort, modelName })
+    if (approvedId) run.id = approvedId
     if (!ai && !validateCall) run.conversationProvider = currentModel(modelId).provider
     if (validateCall) beforeCall.set(run, validateCall)
     if (manualProvider) selections.set(run, manualProvider)
@@ -352,7 +353,7 @@ export function createRuns(
     const target = providers.list().find(model => model.id === (result.modelId ?? id))
     const ownerKey = randomUUID()
     const binding = target && { ownerKey, project, prompt, modelId: target.id, provider: target.provider, mode: target.mode }
-    decisions.receive?.(sessionId, decisionId, 'AI 작업 · ' + id, request, id, binding)
+    decisions.receive?.(sessionId, decisionId, 'AI 작업 · ' + id, request, id, binding, 'ai')
     if (result.decision !== 'ready' || result.permission !== 'allowed' || !result.modelId) {
       const resumable = binding && decisions.claimContinuation && result.decision !== 'configure'
       return { ...result, ...(decisions.receive && { decisionId }), ...(resumable && { ownerKey }) }
@@ -362,25 +363,31 @@ export function createRuns(
   }
 
   // Only an explicit retry by the main-process caller can consume an approval.
-  function resumeAi(decisionId: string, ownerKey: string, id: string, prompt: string, sessionId: string,
+  function resumeAi(decisionId: string, ownerKey: string | undefined, id: string, prompt: string, sessionId: string,
     original: DecisionRequest, project: string) {
     if (closed) throw new Error('실행 큐가 종료되었습니다.')
-    if (!decisions.claimContinuation || !decisions.checkContinuation || !prompt.trim())
+    if (!decisions.aiOwner || !decisions.claimContinuation || !decisions.checkContinuation || !prompt.trim())
       throw new Error('이어갈 수 없는 요청입니다.')
     validateSelectionSession(sessionId, project)
+    // Only startAi registers a durable owner. Never infer one from an approval or a coding task.
+    const storedOwner = decisions.aiOwner(sessionId, decisionId)
+    if ((ownerKey !== undefined && ownerKey !== storedOwner) || repo.list().some(run => run.id === decisionId))
+      throw new Error('이어갈 수 없는 요청입니다.')
     const request = structuredClone(original)
     currentModel(id)
     const result = decisions.evaluate(project, request, id, providers.list().filter(m => m.mode !== 'api'))
     const target = currentModel(result.modelId ?? id)
-    const binding = { ownerKey, project, prompt, modelId: target.id, provider: target.provider, mode: target.mode }
+    const binding = { ownerKey: storedOwner, project, prompt, modelId: target.id, provider: target.provider, mode: target.mode }
     const check = decisions.checkContinuation
+    if (budget && (!target.mode || budget.check(project, decisionId, target.mode)))
+      throw new Error('예산 한도와 미확인 사용량을 확인하세요.')
     decisions.claimContinuation(sessionId, decisionId, request, id, binding)
     const runId = start(binding.modelId, prompt, sessionId, undefined, undefined, project, () => {
       validateSelectionSession(sessionId, project)
       if (currentModel(binding.modelId, binding.provider).mode !== binding.mode)
         throw new Error('실행 모델의 연결 방식이 변경되었습니다.')
       check(sessionId, decisionId, request, id, binding)
-    })
+    }, true, decisionId)
     return { decisionId, runId }
   }
 

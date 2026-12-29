@@ -14,6 +14,9 @@ export function createDecisionRepository(db: DatabaseSync) {
     requestId TEXT PRIMARY KEY REFERENCES decisions(id), fingerprint TEXT NOT NULL,
     claimed INTEGER NOT NULL DEFAULT 0
   );
+  CREATE TABLE IF NOT EXISTS decision_ai_owners (
+    requestId TEXT PRIMARY KEY REFERENCES decision_continuations(requestId), ownerKey TEXT NOT NULL UNIQUE
+  );
   CREATE INDEX IF NOT EXISTS decisions_by_session ON decisions(sessionId,requestId)`)
 
   function records(sessionId: string, requestId?: string): DecisionRecord[] {
@@ -40,7 +43,7 @@ export function createDecisionRepository(db: DatabaseSync) {
       db.prepare(`INSERT INTO decision_settings(project,settings) VALUES (?,?)
         ON CONFLICT(project) DO UPDATE SET settings=excluded.settings`).run(project, JSON.stringify(settings))
     },
-    insert(requestId: string, records: DecisionRecord[], fingerprint?: string) {
+    insert(requestId: string, records: DecisionRecord[], fingerprint?: string, aiOwner?: string) {
       const insert = db.prepare(`INSERT INTO decisions
         (id,sessionId,requestId,kind,status,title,reason,modelId,createdAt) VALUES (?,?,?,?,?,?,?,?,?)`)
       db.exec('SAVEPOINT receive_decision')
@@ -51,11 +54,22 @@ export function createDecisionRepository(db: DatabaseSync) {
         }
         if (fingerprint) db.prepare('INSERT INTO decision_continuations(requestId,fingerprint) VALUES (?,?)')
           .run(requestId, fingerprint)
+        if (fingerprint && aiOwner)
+          db.prepare('INSERT INTO decision_ai_owners(requestId,ownerKey) VALUES (?,?)').run(requestId, aiOwner)
         db.exec('RELEASE receive_decision')
       } catch (error) {
         db.exec('ROLLBACK TO receive_decision; RELEASE receive_decision')
         throw error
       }
+    },
+    aiOwner(sessionId: string, requestId: string) {
+      const row = db.prepare(`SELECT o.ownerKey FROM decision_ai_owners o
+        JOIN decision_continuations c ON c.requestId=o.requestId
+        JOIN decisions d ON d.id=o.requestId AND d.requestId=o.requestId
+        WHERE o.requestId=? AND d.sessionId=? AND c.claimed=0`).get(requestId, sessionId)
+      if (!row || typeof row.ownerKey !== 'string' || !row.ownerKey)
+        throw new Error('승인 요청의 실행 소유권을 확인할 수 없습니다.')
+      return row.ownerKey
     },
     claim(sessionId: string, requestId: string, fingerprint: string) {
       const result = db.prepare(`UPDATE decision_continuations SET claimed=1

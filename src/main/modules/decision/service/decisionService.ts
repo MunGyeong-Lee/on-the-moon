@@ -139,7 +139,7 @@ export function createDecisionStore(db: DatabaseSync, models: () => RegisteredMo
   }
 
   function receive(sessionId: string, id: string, title: string, request: DecisionRequest, currentModelId: string,
-    input?: AiRequestBinding) {
+    input?: AiRequestBinding, owner?: 'ai') {
     const project = repository.project(sessionId)
     if (!id.trim() || !title.trim() || !['decision', 'model', 'execution'].includes(request.kind)
       || (request.kind === 'execution' && !request.action)
@@ -150,12 +150,12 @@ export function createDecisionStore(db: DatabaseSync, models: () => RegisteredMo
     const result = evaluate(project, request, currentModelId, models())
     const records = decisionRecords(sessionId, id, title, request, result)
     repository.insert(id, records, input && records.some(record => record.status === 'waiting' && record.kind !== 'configure')
-      ? fingerprint(sessionId, request, currentModelId, input) : undefined)
+      ? fingerprint(sessionId, request, currentModelId, input) : undefined, owner === 'ai' ? input?.ownerKey : undefined)
     changed(sessionId)
     return records
   }
 
-  return { settings, saveSettings, evaluate, list, explain, respond, receive, waitForApproval, claimContinuation, checkContinuation }
+  return { aiOwner: repository.aiOwner, settings, saveSettings, evaluate, list, explain, respond, receive, waitForApproval, claimContinuation, checkContinuation }
 }
 
 export type DecisionStore = ReturnType<typeof createDecisionStore>
