@@ -1,118 +1,467 @@
-// Run from the built checkout with Node supporting node:sqlite.
-import { createRequire } from 'node:module'
-import assert from 'node:assert/strict'
-import { mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
+import { _electron as electron } from 'playwright-core'
+import { mkdtemp, readFile, realpath, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
-const require = createRequire(join(process.cwd(), 'package.json'))
-const { _electron } = require('playwright-core')
-const dir = realpathSync(mkdtempSync(join(tmpdir(), 'moon-ipc-')))
-const file = join(dir,'moon.sqlite')
-const prompt = '동일한 별도 요청'
-let a, b, sessions, expected
-function database(readOnly, check) {
-  const db = new DatabaseSync(file,{readOnly})
-  try { return check(db) } finally { db.close() }
-}
-const rows = () => database(true, db => ['sessions','runs','messages','session_provider_grants'].map(
-  table => db.prepare('SELECT * FROM '+table+' ORDER BY rowid').all()))
-async function withWindow(check) {
-  const app = await _electron.launch({
-    executablePath: require('electron'),
-    args:['.', '--user-data-dir='+dir],
-    env:{...process.env, PATH:dir+':/usr/bin:/bin', ELECTRON_RENDERER_URL:''}
+import { setTimeout as delay } from 'node:timers/promises'
+import assert from 'node:assert/strict'
+
+const dir = await realpath(await mkdtemp(join(tmpdir(), 'moon-smoke-')))
+const errors = []
+let app
+async function open() {
+  app = await electron.launch({
+    executablePath: process.env.MOON_EXECUTABLE || undefined,
+    args: [...(process.env.MOON_EXECUTABLE ? [] : ['.']), '--user-data-dir=' + dir],
+    env: { ...process.env, PATH: dir + ':/usr/bin:/bin', ELECTRON_RENDERER_URL: '' }
   })
-  try {
-    const page = await app.firstWindow({timeout:15000})
-    const errors = []
-    page.on('pageerror', e => errors.push(e.message))
-    assert.equal(await app.evaluate(({app}) => {
-      globalThis.fetch = async () => { throw Error('Unexpected API call') }
-      return app.getPath('userData')
-    }),dir)
-    page.setDefaultTimeout(8000)
-    await page.waitForSelector('#root > *')
-    assert.equal(await page.evaluate(() => typeof window.storageRequest),'undefined')
-    const ipc = (method,...args) => page.evaluate(([name,params])=>window.moon[name](...params),[method,args])
-    async function run(model,text) {
-      const id = await ipc('startRun',model.id,text,'home',undefined,undefined,sessions[0].project)
-      const deadline = Date.now() + 8000
-      let result
-      do {
-        result = (await ipc('listRuns')).find(r => r.id === id)
-        if (['completed','failed','cancelled'].includes(result?.status)) break
-        await new Promise(resolve => setTimeout(resolve, 25))
-      } while (Date.now() < deadline)
-      assert.equal(result.status,'completed',JSON.stringify(result.steps))
-      return result
-    }
-    await check(ipc,run,page)
-    assert.deepEqual(errors,[])
-  } finally { await app.close() }
+  const page = await app.firstWindow()
+  await app.evaluate(() => {
+    globalThis.fetch = async () => { throw new Error('Unexpected API call') }
+  })
+  page.setDefaultTimeout(6000)
+  page.on('pageerror', error => errors.push(error.message))
+  await page.waitForSelector('#root > *', { timeout: 8000 })
+  return page
 }
-async function isolation(ipc) {
-  const [home,sibling,other,last] = sessions
-  assert.deepEqual(await ipc('listSessions'),sessionList)
-  const global = await ipc('listRuns')
-  assert.deepEqual(await ipc('listRuns',home.id),global)
-  assert.deepEqual(await ipc('listRuns',home.id,home.project),global)
-  for (const s of [sibling,other,last]) assert.deepEqual(await ipc('listRuns',s.id,s.project),[])
-  const before = rows()
-  for (const [id,project] of [[home.id,other.project],['missing',home.project]]) {
-    await assert.rejects(ipc('listRuns',id,project),/프로젝트|세션/)
-    await assert.rejects(ipc('startRun',a.id,'거부',id,undefined,undefined,project),/프로젝트|세션/)
-  }
-  assert.deepEqual(rows(),before)
-  assert.deepEqual(await ipc('listRuns'),global)
-}
-let sessionList
 try {
-  for (const name of ['codex','claude']) writeFileSync(join(dir,name),
-    '#!/bin/sh\ncat > "$0.stdin"\nprintf mock-response\n',{mode:0o700})
-  await withWindow(async (ipc,run) => {
-    const home = (await ipc('listSessions')).find(s=>s.id==='home')
-    sessions = [home,await ipc('createSession',home.project),await ipc('createSession','B'),await ipc('createSession','B')]
-    sessionList = await ipc('listSessions')
-    assert.equal(new Set(sessions.map(s=>s.id)).size,4)
-    const model = provider => ipc('saveModel',{provider,mode:'cli',model:'mock-'+provider,temperature:0.5,maxTokens:200})
-    a = await model('openai')
-    b = await model('anthropic')
-    assert.deepEqual(await ipc('listRuns'),[])
-    const first = await run(a,prompt)
-    const second = await run(a,prompt)
-    assert.notEqual(first.messageId??first.id,second.messageId??second.id)
-    await isolation(ipc)
-    expected = [first,...['child','retry','resume'].map(id=>({...first,id,messageId:first.id,
-      provider:'anthropic',modelId:b.id})),second].map((r,i)=>({...r,createdAt:first.createdAt+i,
-      steps:r.steps.map((s,j)=>({...s,tokens:j===1?i+1:null,logs:[r.id+' step '+j]}))}))
+  // Keep the first call running until the UI has shown two distinct timer readings.
+  await writeFile(join(dir, 'codex'), `#!/bin/bash
+echo "$*" >> "$0.calls"
+if [ "$*" = "--version" ]; then echo mock-version; exit 0; fi
+cat > "$0.stdin"
+if [ -f "$0.hold" ]; then
+  for i in {1..100}; do
+    [ -f "$0.hold" ] || break
+    sleep 0.1
+  done
+else
+  sleep 0.6
+fi
+echo mock-response
+`, { mode: 0o700 })
+  const page = await open()
+  assert.equal(await app.evaluate(({ app }) => app.getPath('userData')), dir)
+  const model = await page.evaluate(() => window.moon.saveModel({
+    provider: 'openai', mode: 'cli', model: 'mock-test', temperature: 0.5, maxTokens: 200
+  }))
+  assert.equal(model.timeoutSeconds, 120)
+  await assert.rejects(page.evaluate(() => window.moon.startRun('', '기본값 없음')), /모델|연결/)
+  assert.deepEqual(await page.evaluate(() => window.moon.listRuns()), [])
+  assert.match(await page.evaluate(id => window.moon.testModel(id), model.id), /버전/)
+  assert.equal(await readFile(join(dir, 'codex.calls'), 'utf8'), '--version\n')
+  await writeFile(join(dir, 'codex.hold'), '')
+  const id = await page.evaluate(id => window.moon.startRun(id, '테스트 요청'), model.id)
+  await page.locator('footer').getByText('실행 1건').waitFor()
+  const call = page.locator('aside summary').filter({ hasText: '모델 호출' }).first()
+  await call.locator('.running').waitFor()
+  const timer = call.locator('small').filter({ hasText: '소요' })
+  await timer.filter({ hasText: /소요 [\d.]+(ms|초)/ }).waitFor()
+  const initial = await timer.innerText()
+  await timer.filter({ hasNotText: initial }).waitFor()
+  assert.ok(await call.locator('.running').isVisible())
+  await call.press('Enter')
+  await page.keyboard.press('Tab')
+  assert.ok(await page.locator('aside pre:focus').isVisible())
+  await rm(join(dir, 'codex.hold'))
+
+  await page.locator('main .answer').filter({hasText:'mock-response'}).waitFor()
+  await page.locator('aside pre:visible').filter({hasText:'모델 호출 완료'}).waitFor()
+  const [run] = await page.evaluate(() => window.moon.listRuns())
+  const callStep = run.steps.find(step => step.name === '모델 호출')
+  const duration = callStep.endedAt - callStep.startedAt
+  assert.ok((await timer.innerText()).endsWith(duration < 1000 ? duration + 'ms' : (duration / 1000).toFixed(1) + '초'))
+  assert.equal(run.id, id)
+  assert.equal(run.response.trim(), 'mock-response')
+  assert.equal(run.steps[2].dependsOn[0], run.steps[1].id)
+  assert.ok(run.steps.every(s => s.status === 'completed' && s.logs.length && s.endedAt >= s.startedAt))
+  await page.getByText('mock-response', { exact: true }).first().waitFor({ timeout: 5000 })
+  await app.evaluate(() => {
+    globalThis.smokeMethods = []
+    globalThis.fetch = async (url, options) => {
+      globalThis.smokeMethods.push(options.method)
+      if (options.method === 'GET' && String(url) === 'https://api.openai.com/v1/models/gpt-5.4')
+        return {ok:true,json:async()=>({id:'gpt-5.4'})}
+
+      const request = JSON.parse(options.body)
+      if (!String(url).startsWith('https://api.openai.com/') || request.reasoning_effort !== 'high' ||
+          request.model !== 'gpt-5.4' || Object.hasOwn(request, 'temperature') || request.max_completion_tokens !== 222 ||
+          !request.messages[0].content.includes('mock-response') || options.headers.Authorization !== 'Bearer test-only-key')
+        throw new Error('Unexpected mock request')
+      return {ok:true,json:async()=>({choices:[{message:{content:'second-response'}}],usage:{total_tokens:0}})}
+    }
   })
-  database(false,db=>{
-    db.exec('BEGIN; DELETE FROM runs; DELETE FROM messages')
-    for (const r of expected) db.prepare('INSERT INTO runs(id,snapshot) VALUES (?,?)').run(r.id,JSON.stringify(r))
-    db.exec('COMMIT')
+  await page.getByRole('button',{name:/모델 설정/}).first().click()
+  const dialog=page.getByRole('dialog')
+  await dialog.getByText('모델 추가').click()
+  await dialog.getByLabel('모델 ID').fill('gpt-5.4')
+  await dialog.locator('[name=key]').fill('test-only-key')
+  assert.ok(await dialog.getByLabel('Temperature', { exact: true }).isDisabled())
+  await dialog.locator('[name=tokens]').fill('222')
+  const timeout = dialog.locator('[name=timeoutSeconds]')
+  assert.equal(await timeout.inputValue(), '120')
+  await timeout.fill('37')
+  await dialog.getByText('저장 및 적용').click()
+  await dialog.getByText(/저장한 모델/).waitFor()
+  await dialog.getByText(/API에서 모델 정보를 조회합니다/).waitFor()
+  await dialog.getByRole('button',{name:'기본 연결 점검'}).click()
+  await dialog.getByRole('status').filter({hasText:'모델 정보를 조회했습니다'}).waitFor()
+  await dialog.getByText('실제 응답 테스트').click()
+  await dialog.getByRole('alert').filter({hasText:'API 비용'}).waitFor()
+  assert.deepEqual(await app.evaluate(() => globalThis.smokeMethods), ['GET'])
+  await dialog.getByText('취소',{exact:true}).click()
+  await dialog.getByLabel('닫기').click()
+  const next=await page.evaluate(async()=> (await window.moon.listModels()).find(m=>m.model==='gpt-5.4'))
+  assert.equal(next.timeoutSeconds, 37)
+  await page.evaluate(id => window.moon.setAgentDefault('대화', id), model.id)
+  await assert.rejects(page.evaluate(id => window.moon.setAgentDefault(123, id), next.id))
+  assert.deepEqual(await page.evaluate(() => window.moon.agentDefaults()), {대화:model.id})
+  await page.getByLabel('실행 모델',{exact:true}).selectOption(model.id)
+  assert.ok(next.hasKey && !JSON.stringify(next).includes('test-only-key'))
+  await page.getByText('에이전트 설정',{exact:true}).click()
+  await dialog.getByLabel('역할 이름').fill('검수')
+  await dialog.getByLabel('역할 모델').selectOption(next.id)
+  await dialog.getByLabel('추론 강도').selectOption('high')
+  await dialog.getByText('역할 저장 및 적용').click()
+  await page.getByLabel('요청',{exact:true}).fill('다음 요청')
+  await page.getByLabel('보내기').click()
+  await page.locator('main .answer').filter({hasText:'second-response'}).waitFor()
+  await page.locator('footer').getByText(/0 토큰/).waitFor()
+  await page.locator('aside summary').filter({hasText:'모델 호출'}).first().click()
+  await page.locator('aside pre:visible').filter({hasText:'mock-test → gpt-5.4'}).waitFor()
+  await page.getByRole('button',{name:'에이전트',exact:true}).click()
+  await page.locator('aside button').filter({ hasText: /추론 높음/ }).press('Enter')
+  const selection = page.getByLabel('실행 선택')
+  assert.ok(await selection.evaluate(element => element === document.activeElement))
+  assert.match(await selection.locator('option:checked').innerText(), /다음 요청/)
+  await page.getByLabel('새 대화').click()
+  await page.locator('main h1').waitFor()
+  assert.equal(await page.locator('aside option').count(),2)
+  await page.locator('footer').getByText('토큰 미제공').waitFor()
+  await page.getByLabel('프로젝트 추가').click()
+  await page.getByLabel('프로젝트 이름').fill('새 프로젝트')
+  await page.getByLabel('프로젝트 이름').press('Enter')
+  await page.locator('main header').getByText('새 프로젝트').waitFor()
+  assert.equal(await page.locator('aside option').count(),0)
+  await page.getByRole('button',{name:'내 프로젝트',exact:true}).click()
+  await page.locator('.sidebar').getByText('테스트 요청',{exact:true}).click()
+  await page.locator('main .answer').filter({hasText:'second-response'}).waitFor()
+  if (process.env.MOON_SCREENSHOT) await page.screenshot({ path: process.env.MOON_SCREENSHOT })
+  const originalRuns = await page.evaluate(() => window.moon.listRuns())
+  assert.equal(originalRuns.length, 2)
+  await app.close()
+  const db = new DatabaseSync(join(dir,'moon.sqlite'),{readOnly:true})
+  try {
+    const messages = db.prepare('SELECT * FROM messages').all()
+    assert.equal(messages.length, originalRuns.length)
+    for (const original of originalRuns) {
+      const {snapshot} = db.prepare('SELECT snapshot FROM runs WHERE id=?').get(original.id)
+      const saved = JSON.parse(snapshot)
+      assert.ok(saved.messageId)
+      for (const field of ['prompt', 'response']) {
+        assert.ok(!Object.hasOwn(saved, field))
+        assert.ok(!snapshot.includes(original[field].trim()))
+      }
+      const message = messages.find(row => row.messageId === saved.messageId)
+      assert.equal(message?.prompt, original.prompt)
+      assert.equal(message.response, original.response)
+      assert.equal(message.sessionId, original.sessionId)
+      assert.equal(message.project, original.project)
+    }
+    const row=db.prepare('SELECT secret FROM models WHERE id=?').get(next.id)
+    assert.ok(row.secret.length>0 && !Buffer.from(row.secret).includes('test-only-key'))
+    assert.equal(db.prepare("SELECT count(*) AS n FROM runs WHERE snapshot LIKE '%test-only-key%'").get().n,0)
+  } finally { db.close() }
+  // Synthetic usage fixture for fields not returned by the CLI or current model catalog.
+  const fixture = new DatabaseSync(join(dir,'moon.sqlite'))
+  try {
+    fixture.prepare("UPDATE runs SET snapshot=json_set(snapshot,'$.contextPercent',35,'$.estimatedCostUsd',0) WHERE id<>?").run(id)
+  } finally { fixture.close() }
+  let again = await open()
+  for (const original of originalRuns) {
+    const article = again.locator('main article').filter({
+      has: again.getByText(original.prompt, {exact:true})
+    })
+    await article.locator('.answer').filter({hasText:original.response.trim()}).waitFor()
+  }
+  await again.locator('footer').getByText('컨텍스트 35%').waitFor()
+  await again.locator('footer').getByText(/예상 비용 0 USD/).waitFor()
+  assert.deepEqual(await again.evaluate(() => window.moon.agentDefaults()), {대화:model.id})
+  const restored = await again.evaluate(() => window.moon.listModels())
+  assert.equal(restored.find(m => m.id === model.id).timeoutSeconds, 120)
+  assert.equal(restored.find(m => m.id === next.id).timeoutSeconds, 37)
+  const beforeInvalid = await again.evaluate(()=>window.moon.listRuns())
+  await assert.rejects(again.evaluate(id=>window.moon.startRun(id,'invalid','home','없는 역할'),model.id),/역할/)
+  await assert.rejects(again.evaluate(id=>window.moon.startRun(id,'invalid','missing'),model.id),/세션/)
+  assert.deepEqual(await again.evaluate(()=>window.moon.listRuns()),beforeInvalid)
+  const queuedModel = await again.evaluate(() => window.moon.saveModel({
+    provider:'openai', mode:'cli', model:'queue-test', temperature:0.5, maxTokens:200
+  }))
+  await again.evaluate(async ([first, second])=>{
+    await window.moon.startRun(first,'느린 응답')
+    await window.moon.startRun(second,'대기 요청')
+  },[model.id,queuedModel.id])
+  await again.locator('footer').getByText('대기 1건').waitFor()
+  for (const target of [model,queuedModel]) {
+    await assert.rejects(again.evaluate(m=>window.moon.saveModel({...m,model:'blocked'}),target),/실행 중/)
+    await assert.rejects(again.evaluate(id=>window.moon.removeModel(id),target.id),/실행 중/)
+  }
+  assert.deepEqual(await again.evaluate(async()=> (await window.moon.listModels()).map(m=>m.model)),
+    ['mock-test','gpt-5.4','queue-test'])
+  await again.getByRole('button',{name:'작업 큐',exact:true}).click()
+  await again.locator('aside').getByText(/대기 요청/).waitFor()
+  await again.locator('.sidebar').getByText('새 대화',{exact:true}).click()
+  await again.locator('footer').getByText('컨텍스트 미제공').waitFor()
+  await again.getByRole('button',{name:'작업 큐',exact:true}).click()
+  await again.locator('aside').getByText(/대기 중인 요청이 없습니다/).waitFor()
+  assert.match(await again.locator('footer').innerText(),/토큰 미제공/)
+  assert.equal(await again.locator('main article').count(),0)
+  await again.getByRole('button',{name:'변경사항',exact:true}).click()
+  await again.locator('aside').getByText(/파일 변경 정보/).waitFor()
+  assert.equal(await again.evaluate(async () => (await window.moon.listRuns()).at(-1).id), id)
+  assert.equal(await again.evaluate(async () => (await window.moon.listModels())[0].id), model.id)
+  assert.equal(await again.evaluate(async()=> (await window.moon.listAgents('내 프로젝트'))[0].modelId),next.id)
+  assert.equal(await again.evaluate(async()=> (await window.moon.listSessions()).length),3)
+  async function waitForRun(match, status = 'completed') {
+    const deadline = Date.now() + 6000
+    for (;;) {
+      const record = (await again.evaluate(() => window.moon.listRuns())).find(match)
+      if (record && !['queued', 'running'].includes(record.status)) {
+        assert.equal(record.status, status, record.steps.flatMap(step => step.logs).join('\n'))
+        return record
+      }
+      if (Date.now() >= deadline) assert.fail(`Run timeout: ${record?.prompt} (${record?.status})`)
+      await delay(50)
+    }
+  }
+  await waitForRun(run => run.prompt === '대기 요청')
+  // The empty session keeps its explicit choice while home uses the app default.
+  const picker = again.getByLabel('실행 모델',{exact:true})
+  await picker.selectOption(queuedModel.id)
+  await again.locator('.sidebar').getByText('테스트 요청',{exact:true}).click()
+  async function sendAndCheck(prompt, expectedModel) {
+    await again.getByLabel('요청',{exact:true}).fill(prompt)
+    await again.getByLabel('보내기').click()
+    const record = await waitForRun(run => run.prompt === prompt)
+    assert.equal(record.modelId, expectedModel)
+    return record.sessionId
+  }
+  assert.equal(await sendAndCheck('앱 기본값 확인', model.id), 'home')
+  await again.locator('.sidebar').getByText('새 대화',{exact:true}).click()
+  assert.equal(await picker.inputValue(), queuedModel.id)
+  const sibling = await sendAndCheck('세션 선택 확인', queuedModel.id)
+  assert.notEqual(sibling, 'home')
+  assert.deepEqual(await again.evaluate(() => window.moon.agentDefaults()), {대화:model.id})
+  assert.doesNotMatch(await readFile(join(dir, 'codex.calls'), 'utf8'), /model_reasoning_effort/)
+  await again.evaluate(m => window.moon.saveModel({...m,model:'after-completion',timeoutSeconds:1}),queuedModel)
+  await writeFile(join(dir, 'codex.hold'), '')
+  await assert.rejects(again.evaluate(id => window.moon.testModel(id,true), queuedModel.id), /시간이 초과/)
+  await rm(join(dir, 'codex.hold'))
+  await again.evaluate(id => window.moon.removeModel(id),queuedModel.id)
+  await again.getByRole('alert').filter({hasText:/연결이 삭제.*다시 선택/}).waitFor()
+  await assert.rejects(again.evaluate(id => window.moon.startRun(id,'삭제된 선택'),queuedModel.id), /다시 선택/)
+  await again.locator('.sidebar').getByText('테스트 요청',{exact:true}).click()
+  assert.equal(await sendAndCheck('다른 연결 유지', model.id), 'home')
+
+  const installMock = () => app.evaluate(() => {
+    globalThis.smokeBodies = []
+    globalThis.fetch = async (_, {body, signal}) => {
+      globalThis.smokeBodies.push(JSON.parse(body))
+      if (globalThis.smokeTimeout) return new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), {once:true})
+      })
+      return {ok:true,json:async()=>({choices:[{message:{content:'OK'}}],content:[{type:'text',text:'Claude mock'}]})}
+    }
   })
-  assert.deepEqual(rows()[1].map(r=>JSON.parse(r.snapshot)),expected)
-  let migrated
-  for (let pass=0;pass<2;pass++) await withWindow(async (ipc,run,page)=>{
-    await isolation(ipc)
-    const restored = await ipc('listRuns')
-    assert.deepEqual(restored,[...expected].reverse())
-    assert.equal(restored.flatMap(r=>r.steps).reduce((n,s)=>n+(s.tokens??0),0),15)
-    const stored = rows()
-    const snapshots = stored[1].map(r=>JSON.parse(r.snapshot))
-    assert.deepEqual(snapshots.map(r=>r.messageId),expected.map(r=>r.messageId??r.id))
-    assert.ok(snapshots.every(r=>!('prompt' in r)&&!('response' in r)))
-    assert.equal(stored[2].length,2)
-    assert.equal(stored[3].length,0)
-    if (!pass) { migrated=stored; return }
-    assert.deepEqual(stored,migrated)
-    await run(b,'B 자동')
-    assert.equal(readFileSync(join(dir,'claude.stdin'),'utf8'),'B 자동')
-    await run(a,'A 후속')
-    const input = readFileSync(join(dir,'codex.stdin'),'utf8').split('\n')
-    assert.deepEqual(JSON.parse(input[1]),Array(2).fill({user:prompt,assistant:'mock-response'}))
-    assert.equal(input.at(-1),'A 후속')
-  })
-  console.log('Official preload IPC, isolation, rejection, migration, restart, 5 runs / 2 turns, 15 tokens and provider mocks passed')
-} finally { rmSync(dir,{recursive:true,force:true}) }
+  await installMock()
+  for (const name of ['unknown-model-id', 'custom-alias']) {
+    await again.evaluate(([m,name]) => window.moon.saveModel({...m,model:name,timeoutSeconds:1}),[next,name])
+    await again.evaluate(id => window.moon.testModel(id,true),next.id)
+  }
+  const bodies = await app.evaluate(() => globalThis.smokeBodies)
+  assert.deepEqual(bodies.map(body => body.model), ['unknown-model-id', 'custom-alias'])
+  assert.ok(bodies.every(body => !Object.hasOwn(body,'reasoning_effort')))
+  const rejected = await again.evaluate(() => window.moon.startRun('', '미지원 강도', 'home', '검수'))
+  const failedRun = await waitForRun(run => run.id === rejected, 'failed')
+  const failureLogs = failedRun.steps.flatMap(step => step.logs)
+  assert.ok(failureLogs.some(line => /추론 강도.*기본값/.test(line)))
+  assert.equal(await app.evaluate(() => globalThis.smokeBodies.length), 2)
+
+  const other = await again.evaluate(async () =>
+    (await window.moon.listSessions()).find(session => session.project === '새 프로젝트'))
+  await again.getByRole('button',{name:'새 프로젝트',exact:true}).click()
+  assert.equal(await picker.inputValue(), '')
+  assert.equal(await sendAndCheck('기본 A 첫 요청', model.id), other.id)
+  assert.equal(await sendAndCheck('기본 A 후속', model.id), other.id)
+  const secondOther = await again.evaluate(project => window.moon.createSession(project), other.project)
+  assert.notEqual(secondOther.id, other.id)
+  assert.deepEqual(await again.evaluate(session => window.moon.listRuns(session.id, session.project), secondOther), [])
+  const allRuns = await again.evaluate(() => window.moon.listRuns())
+  const siblingRuns = allRuns.filter(record => record.sessionId === sibling)
+  assert.ok(siblingRuns.some(record => record.prompt === '세션 선택 확인'))
+  assert.deepEqual(await again.evaluate(id => window.moon.listRuns(id), sibling), siblingRuns)
+  assert.deepEqual(await again.evaluate(id => window.moon.listRuns(id, '내 프로젝트'), sibling), siblingRuns)
+  const audit = new DatabaseSync(join(dir, 'moon.sqlite'), {readOnly:true})
+  try {
+    const storedRows = () => ({
+      messages: audit.prepare('SELECT * FROM messages ORDER BY messageId').all(),
+      sessions: audit.prepare('SELECT * FROM sessions ORDER BY rowid').all(),
+      runs: audit.prepare('SELECT id, snapshot FROM runs ORDER BY rowid').all()
+    })
+    const beforeMismatch = storedRows()
+    await assert.rejects(again.evaluate(([id, project]) =>
+      window.moon.listRuns(id, project), [sibling, other.project]), /프로젝트|세션/)
+    await assert.rejects(again.evaluate(([modelId, id, project]) =>
+      window.moon.startRun(modelId, '소속 불일치', id, undefined, undefined, project),
+      [model.id, sibling, other.project]), /프로젝트|세션/)
+    assert.deepEqual(storedRows(), beforeMismatch)
+    assert.deepEqual(await again.evaluate(() => window.moon.listRuns()), allRuns)
+  } finally { audit.close() }
+  const cliInput = () => readFile(join(dir, 'codex.stdin'), 'utf8')
+  const firstTurn = {user:'기본 A 첫 요청', assistant:run.response}
+  function history(input, current) {
+    const [header, json, label, prompt] = input.split('\n')
+    assert.match(header, /배경 정보/)
+    assert.equal(label, '현재 사용자 요청')
+    assert.equal(prompt, current)
+    return JSON.parse(json)
+  }
+  assert.deepEqual(history(await cliInput(), '기본 A 후속'), [firstTurn])
+
+  await again.getByRole('button',{name:/모델 설정/}).first().click()
+  const settings = again.getByRole('dialog')
+  await settings.getByText('모델 추가').click()
+  await settings.getByLabel('공급자').selectOption('anthropic')
+  await settings.getByLabel('모델 ID').fill('claude-mock')
+  await settings.locator('[name=key]').fill('test-only-key')
+  await settings.getByText('저장 및 적용').click()
+  await settings.getByText(/저장한 모델/).waitFor()
+  await settings.getByLabel('닫기').click()
+  const alternate = await again.evaluate(async () =>
+    (await window.moon.listModels()).find(m => m.model === 'claude-mock'))
+  const lastInput = () => app.evaluate(() => globalThis.smokeBodies.at(-1).messages[0].content)
+  assert.equal(await sendAndCheck('자동 B 첫 요청', alternate.id), other.id)
+  assert.equal(await lastInput(), '자동 B 첫 요청')
+  assert.equal(await sendAndCheck('자동 B 후속', alternate.id), other.id)
+  const bTurn = {user:'자동 B 첫 요청', assistant:'Claude mock'}
+  assert.deepEqual(history(await lastInput(), '자동 B 후속'), [bTurn])
+  await picker.selectOption('')
+  assert.equal(await sendAndCheck('기본 A 복귀', model.id), other.id)
+  assert.deepEqual(history(await cliInput(), '기본 A 복귀'),
+    [firstTurn, {user:'기본 A 후속', assistant:run.response}])
+
+  await again.getByRole('button',{name:'내 프로젝트',exact:true}).click()
+  await again.locator('.sidebar').getByText('테스트 요청',{exact:true}).click()
+  async function automatic(session, prompt, target = alternate) {
+    const id = await again.evaluate(([modelId, text, sessionId]) =>
+      window.moon.startRun(modelId, text, sessionId), [target.id, prompt, session])
+    await waitForRun(run => run.id === id)
+  }
+  await assert.rejects(again.evaluate(id =>
+    window.moon.startRun(id, '잘못된 공급자', 'home', undefined, 'openai'), alternate.id), /공급자/)
+  await automatic('home', '전환 전 자동 선택')
+  assert.equal(await lastInput(), '전환 전 자동 선택')
+  await picker.selectOption(alternate.id)
+  assert.equal(await sendAndCheck('직접 전환', alternate.id), 'home')
+  const direct = history(await lastInput(), '직접 전환')
+  assert.ok(direct.some(turn => turn.user === '테스트 요청' && turn.assistant === run.response))
+  assert.deepEqual(direct.at(-1), {user:'전환 전 자동 선택', assistant:'Claude mock'})
+  assert.ok(!direct.some(turn => /세션 선택 확인|기본 A|자동 B|미지원 강도/.test(turn.user)))
+  // A connection edit must never relabel past B responses as A.
+  await again.evaluate(m => window.moon.saveModel({
+    ...m, provider:'openai', model:'edited-a', apiKey:'test-only-key'
+  }), alternate)
+  const replacement = await again.evaluate(() => window.moon.saveModel({
+    provider:'anthropic', mode:'api', model:'replacement-b', apiKey:'test-only-key',
+    temperature:0.5, maxTokens:200
+  }))
+  function readGrants() {
+    const db = new DatabaseSync(join(dir, 'moon.sqlite'), {readOnly:true})
+    try {
+      return db.prepare('SELECT session_id, provider FROM session_provider_grants ORDER BY session_id, provider').all()
+    } finally { db.close() }
+  }
+  const grants = readGrants()
+  assert.ok(grants.some(row => row.session_id === 'home' && row.provider === 'anthropic'))
+  await app.close()
+  again = await open()
+  assert.deepEqual(readGrants(), grants)
+  await installMock()
+  const snapshots = await again.evaluate(() => window.moon.listRuns())
+  for (const [prompt, provider] of [['기본 A 첫 요청','openai'], ['자동 B 첫 요청','anthropic']]) {
+    assert.equal(snapshots.find(record => record.prompt === prompt)?.provider, provider)
+  }
+  await automatic('home', '전환 후 자동 선택', replacement)
+  assert.deepEqual(history(await lastInput(), '전환 후 자동 선택'),
+    [...direct, {user:'직접 전환', assistant:'Claude mock'}])
+  await automatic(sibling, '같은 프로젝트 자동 선택', replacement)
+  assert.equal(await lastInput(), '같은 프로젝트 자동 선택')
+  await automatic(other.id, '다른 프로젝트 자동 선택', replacement)
+  assert.deepEqual(history(await lastInput(), '다른 프로젝트 자동 선택'),
+    [bTurn, {user:'자동 B 후속', assistant:'Claude mock'}])
+  await automatic(other.id, '편집 후 A 확인')
+  assert.deepEqual(history(await lastInput(), '편집 후 A 확인'),
+    [firstTurn, {user:'기본 A 후속', assistant:run.response}, {user:'기본 A 복귀', assistant:run.response}])
+  for (let i = 0; i < 2; i++) await automatic('home', '동일한 별도 요청', replacement)
+  const repeated = new DatabaseSync(join(dir, 'moon.sqlite'), {readOnly:true})
+  try {
+    const rows = repeated.prepare(`SELECT m.messageId FROM messages m
+      JOIN runs r ON json_extract(r.snapshot, '$.messageId') = m.messageId
+      WHERE m.sessionId = ? AND m.prompt = ? AND m.response = ?`).all('home', '동일한 별도 요청', 'Claude mock')
+    assert.equal(rows.length, 2)
+    assert.notEqual(rows[0].messageId, rows[1].messageId)
+  } finally { repeated.close() }
+  await again.evaluate(id => window.moon.removeModel(id), replacement.id)
+  await again.evaluate(id => window.moon.removeModel(id), alternate.id)
+  await app.evaluate(() => { globalThis.smokeTimeout = true })
+  await assert.rejects(again.evaluate(id => window.moon.testModel(id,true),next.id), /시간이 초과/)
+  await again.evaluate(id => window.moon.removeModel(id), next.id)
+  await again.evaluate(id => window.moon.removeModel(id), model.id)
+  assert.deepEqual(await again.evaluate(() => window.moon.listModels()), [])
+  // Isolate project-wide flow and session-wide usage from the earlier mock calls.
+  const {id:sessionId, project} = await again.evaluate(() => window.moon.createSession('실행 복원 검사'))
+  await app.close()
+  const runIds = ['original', 'child', 'retry', 'resume', 'independent']
+  const sharedPrompt = '같은 질문'
+  const sharedAnswer = '같은 답변'
+  const derivedDb = new DatabaseSync(join(dir, 'moon.sqlite'))
+  try {
+    const saveMessage = derivedDb.prepare(
+      'INSERT INTO messages(messageId,sessionId,project,prompt,response) VALUES(?,?,?,?,?)')
+    const saveRun = derivedDb.prepare('INSERT INTO runs(id,snapshot) VALUES(?,?)')
+    for (const [index, runId] of runIds.entries()) {
+      const derived = runId !== 'original' && runId !== 'independent'
+      const messageId = derived ? 'original' : runId
+      if (!derived) saveMessage.run(messageId, sessionId, project, sharedPrompt, sharedAnswer)
+      saveRun.run(runId, JSON.stringify({
+        id:runId, messageId, sessionId, project, status:'completed', createdAt:index + 1,
+        provider:derived ? 'anthropic' : 'openai', modelId:derived ? alternate.id : model.id,
+        modelName:derived ? 'derived-model' : 'original-model',
+        steps:[{id:runId, name:runId, status:'completed', dependsOn:[], startedAt:1,
+          endedAt:2, tokens:index + 1, logs:['log-' + runId]}]
+      }))
+    }
+  } finally { derivedDb.close() }
+  again = await open()
+  await again.getByRole('button', {name:project, exact:true}).click()
+  await again.locator('footer').getByText('15 토큰', {exact:true}).waitFor()
+  const articles = again.locator('main article')
+  assert.equal(await articles.count(), 2)
+  assert.deepEqual(await articles.locator('.prompt').allTextContents(), [sharedPrompt, sharedPrompt])
+  assert.deepEqual(await articles.locator('.answer').allTextContents(), [sharedAnswer, sharedAnswer])
+  assert.equal(await articles.filter({hasText:'original-model'}).count(), 2)
+  const flowSelection = again.getByLabel('실행 선택', {exact:true})
+  const options = await flowSelection.locator('option').evaluateAll(items => items.map(item => item.value).filter(Boolean))
+  assert.deepEqual(options.sort(), [...runIds].sort())
+  for (const [index, runId] of runIds.entries()) {
+    await flowSelection.selectOption(runId)
+    const detail = again.locator('aside details').filter({hasText:'log-' + runId})
+    await detail.locator('summary').getByText(new RegExp('^' + (index + 1) + ' 토큰')).waitFor()
+    assert.equal(await detail.locator('pre').textContent(), 'log-' + runId)
+  }
+  assert.deepEqual(errors, [])
+  console.log('Electron smoke passed')
+} finally {
+  await app?.close()
+  await rm(dir, { recursive: true, force: true })
+}
