@@ -17,6 +17,9 @@ import { createExecutionRepository } from './modules/execution/repository/execut
 import { createRuns } from './modules/execution/service/executionService'
 import { registerExecutionController } from './modules/execution/controller/executionController'
 
+import { createDecisionStore } from './modules/decision/service/decisionService'
+import { registerDecisionController } from './modules/decision/controller/decisionController'
+
 app.setName('On The Moon')
 if (!app.requestSingleInstanceLock()) app.quit()
 else {
@@ -49,7 +52,8 @@ else {
     const changed = () => {
       if (!win.isDestroyed()) win.webContents.send('moon:changed')
     }
-    const runs = createRuns(createExecutionRepository(db), providers, changed, sessions, agents)
+    const decisions = createDecisionStore(db, providers.list, changed)
+    const runs = createRuns(createExecutionRepository(db), providers, changed, sessions, agents, decisions)
     app.once('before-quit', () => {
       runs.close()
       db.close()
@@ -59,6 +63,7 @@ else {
     registerConversationController(handle, sessions, changed)
     registerAgentController(handle, agents, changed)
     registerModelController(handle, providers, changed)
+    registerDecisionController(handle, decisions, changed)
     registerExecutionController(handle, runs)
     win.once('ready-to-show', () => win.show())
     if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) {

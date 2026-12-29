@@ -2,6 +2,13 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { Moon } from '../shared'
 
 const moon: Moon = {
+  decisions: {
+    settings: project => ipcRenderer.invoke('decisions:settings', project),
+    saveSettings: (project, settings) => ipcRenderer.invoke('decisions:saveSettings', project, settings),
+    list: sessionId => ipcRenderer.invoke('decisions:list', sessionId),
+    explain: (sessionId, id) => ipcRenderer.invoke('decisions:explain', sessionId, id),
+    respond: (sessionId, id, answer) => ipcRenderer.invoke('decisions:respond', sessionId, id, answer)
+  },
   listModels: () => ipcRenderer.invoke('models:list'),
   saveModel: input => ipcRenderer.invoke('models:save', input),
   removeModel: id => ipcRenderer.invoke('models:remove', id),
