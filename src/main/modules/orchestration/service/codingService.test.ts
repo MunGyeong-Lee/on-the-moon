@@ -1,3 +1,4 @@
+import { runCoding } from '../../../infrastructure/llm/coding'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,7 +11,11 @@ import { createDecisionStore } from '../../decision/service/decisionService'
 import { createRuns } from '../../execution/service/executionService'
 import { createExecutionRepository } from '../../execution/repository/executionRepository'
 import { createRun } from '../../execution/domain/run'
-vi.mock('../../../infrastructure/git/worktrees', () => ({ isRepository: async () => true }))
+vi.mock('../../../infrastructure/llm/coding', () => ({ runCoding: vi.fn() }))
+vi.mock('../../../infrastructure/git/worktrees', () => ({
+  isRepository: async () => true,
+  createWorktree: async (root: string) => ({ path: join(root, 'isolated'), base: 'base', remove: async () => {} })
+}))
 
 const a = { id:'a', prompt:'first', dependsOn:[] }
 const b = { id:'b', prompt:'second', dependsOn:[] }
@@ -90,3 +95,28 @@ it('blocks invalid and over-budget proposals even with Self Drive',()=>fixture(t
   expect(decisions.list('s')).toHaveLength(0)
   expect(runs.list()).toHaveLength(1)
 }))
+
+it.each([
+  [false, 'AUTHENTICATION', 'CLI 인증 실패'],
+  [false, 'BUDGET', '예산 한도 도달'],
+  [true, 'ETIMEDOUT', '기존 실행 여부 미확인']
+] as const)('reports a stopped edit without replay and continues independent work (%s, %s)',
+  (automatic, code, reason) => fixture(automatic, async ({ coding, decisions, record, runs }) => {
+    vi.mocked(runCoding).mockReset().mockRejectedValueOnce(Object.assign(new Error('secret'), { code }))
+      .mockResolvedValueOnce(undefined)
+    const result = expect(coding.plan('p','root')).rejects.toThrow('CLI 편집 실패')
+    if (!automatic) {
+      await vi.waitFor(() => expect(decisions.list('s')).toHaveLength(1))
+      decisions.respond('s', decisions.list('s')[0].id, 'approve')
+    }
+    await vi.waitFor(() => expect(decisions.list('s').filter(row => row.kind === 'execution')).toHaveLength(2))
+    for (const row of decisions.list('s').filter(row => row.kind === 'execution'))
+      decisions.respond('s', row.id, 'approve')
+    await result
+    expect(vi.mocked(runCoding).mock.calls.map(call => call[2]).sort()).toEqual(['first','second'])
+    expect(record).toHaveBeenCalledTimes(3)
+    const reports = decisions.list('s').filter(row => row.reason === reason)
+    expect(reports).toHaveLength(1)
+    expect(JSON.stringify(reports)).not.toContain('secret')
+    expect(runs.list().filter(row => row.id !== 'root').map(row => row.status).sort()).toEqual(['completed','failed'])
+  }))

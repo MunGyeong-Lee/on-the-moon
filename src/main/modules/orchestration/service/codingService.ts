@@ -1,3 +1,4 @@
+import { runRetry } from '../../execution/service/retryService'
 import type { Registration } from '../../execution/dto/run'
 import { parsePlan, planPrompt } from '../domain/plan'
 import type { Task } from '../dto/task'
@@ -45,7 +46,7 @@ export function createCodingService(
   const queue = runs.coordinate({
     async relay() { throw new Error('단일 편집 요청입니다.') },
     async decide() { throw new Error('추가 판단은 별도 승인이 필요합니다.') },
-    async execute({ task, cwd, runId }, send) {
+    async execute({ task, cwd, runId, sessionId }, send) {
       const input = approved.get(task.id)
       approved.delete(task.id)
       if (!input || !cwd || input.runId !== runId || cwd === input.directory) throw new Error('격리 또는 승인 확인 실패')
@@ -57,7 +58,24 @@ export function createCodingService(
       const createdAt = Date.now()
       try {
         await runCoding(model, cwd, prompt, signal)
-      } catch {
+      } catch (error) {
+        // The adapter has no receipt proving the CLI never started. Never replay an edit.
+        const code = error instanceof Error && 'code' in error ? error.code : undefined
+        const failure = code === 'AUTHENTICATION' ? 'authentication' : code === 'BUDGET' ? 'budget' : 'transient'
+        if (!(input.interruption ?? shutdown).aborted) await runRetry({
+          sessionId, runId, modelId: model.id, decisions, signal: input.interruption ?? shutdown,
+          authorize: async () => false, withinBudget: () => false, isolated: () => false
+        }, {
+          save: () => {}, // reportStop persists the terminal decision.
+          attempt: async () => { throw new Error('편집 재실행 금지') }
+        }, {
+          failure, retryAt: 0,
+          checks: {
+            // No connectivity or result probe is available for this CLI.
+            online: () => false, waitOnline: async () => {}, waitUntil: async () => {},
+            lookup: async () => 'unknown'
+          }
+        })
         failures.set(task.id, model.provider === 'gemini'
           ? 'Gemini CLI 편집 실패 · 기존 로그인 파일을 확인하세요. 추가 설정 접근과 인증 갱신 쓰기는 차단됩니다.'
           : 'CLI 편집 실패 · 설치와 로그인 및 격리 권한을 확인하세요.')
