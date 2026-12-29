@@ -123,6 +123,21 @@ echo mock-response
   await dialog.getByLabel('역할 모델').selectOption(next.id)
   await dialog.getByLabel('추론 강도').selectOption('high')
   await dialog.getByText('역할 저장 및 적용').click()
+  await dialog.waitFor({ state: 'hidden' })
+  const savedRole = { role: '검수', modelId: next.id, effort: 'high' }
+  const readRoles = () => page.evaluate(() => window.moon.listAgents('내 프로젝트'))
+  assert.deepEqual(await readRoles(), [savedRole])
+  for (const [invalidRole, message] of [
+    [{ ...savedRole, role: 123 }, /역할과 추론 강도/],
+    [{ ...savedRole, modelId: 'missing-model' }, /사용할 수 없는 연결/]
+  ]) {
+    await assert.rejects(
+      page.evaluate(agent => window.moon.saveAgent('내 프로젝트', agent), invalidRole),
+      message
+    )
+    assert.deepEqual(await readRoles(), [savedRole])
+    assert.deepEqual(await page.evaluate(() => window.moon.agentDefaults()), { 대화: model.id })
+  }
   await page.getByLabel('요청',{exact:true}).fill('다음 요청')
   await page.getByLabel('보내기').click()
   await page.locator('main .answer').filter({hasText:'second-response'}).waitFor()
