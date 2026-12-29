@@ -15,7 +15,10 @@ function token(value: unknown, field: string): string {
   return value
 }
 
-export function registerOrchestrationController(handle: Handle, runs: ReviewService) {
+export function registerOrchestrationController(handle: Handle, runs: ReviewService,
+  edit: (project:string, rootId:string) => Promise<void>) {
+  handle('orchestration:edit', (project:unknown, rootId:unknown) =>
+    edit(token(project, '프로젝트'), token(rootId, '원본 요청')))
   handle('orchestration:limit', () => runs.limit())
   handle('orchestration:setLimit', (value: unknown) => {
     if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1)

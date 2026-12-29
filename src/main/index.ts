@@ -1,3 +1,4 @@
+import { createCodingService } from './modules/orchestration/service/codingService'
 import { createReviewRepository } from './modules/orchestration/repository/reviewRepository'
 import { app, BrowserWindow, dialog, session } from 'electron'
 import { join } from 'node:path'
@@ -82,10 +83,29 @@ else {
       directory: join(app.getPath('userData'), 'isolated-work'),
       workspace: project => projects.resolveWorkspace(project, '.')
     })
-    app.once('before-quit', () => {
-      unregisterInbox()
-      runs.close()
-      db.close()
+    const shutdown = new AbortController()
+    const edit = createCodingService(runs, projects, providers.list, budget, metrics, decisions, async input => {
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'question', buttons: ['취소', '한 번 승인'], defaultId: 0, cancelId: 0,
+        message: '격리된 작업 폴더에서 CLI 실행과 파일 편집을 승인하시겠습니까?',
+        detail: [input.project, input.directory, input.model.provider + ' · ' + input.model.model,
+          '요청 ID ' + input.runId, '원본 반영은 변경사항에서 별도로 선택합니다.', input.prompt].join('\n')
+      })
+      return response === 1
+    }, shutdown.signal)
+    let drained = false
+    app.on('before-quit', event => {
+      if (drained) return
+      event.preventDefault()
+      if (shutdown.signal.aborted) return
+      shutdown.abort()
+      void edit.drain().then(() => {
+        unregisterInbox()
+        runs.close()
+        db.close()
+        drained = true
+        app.quit()
+      })
     })
     const handle = createHandle(win)
     registerProjectController(handle, projects)
@@ -95,7 +115,7 @@ else {
     registerModelController(handle, providers, changed)
     registerDecisionController(handle, decisions, changed)
     registerExecutionController(handle, runs)
-    registerOrchestrationController(handle, runs)
+    registerOrchestrationController(handle, runs, edit.request)
     function originalTask(project: string | null, id: string) {
       if (!id) return id
       const run = runs.list().find(candidate => candidate.id === id)

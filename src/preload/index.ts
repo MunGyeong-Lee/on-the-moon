@@ -3,6 +3,7 @@ import type { BudgetAlert, Moon } from '../shared'
 
 const moon: Moon = {
   orchestration: {
+    edit: (project, rootId) => ipcRenderer.invoke('orchestration:edit', project, rootId),
     limit: () => ipcRenderer.invoke('orchestration:limit'),
     setLimit: value => ipcRenderer.invoke('orchestration:setLimit', value),
     review: (project, runId) => ipcRenderer.invoke('orchestration:review', project, runId),
