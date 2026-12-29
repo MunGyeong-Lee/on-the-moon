@@ -80,21 +80,69 @@ it.each([
   ['gemini', 'generativelanguage.googleapis.com', { candidates: [{ content: { parts: [{ text: 'ok' }] } }], usageMetadata: { totalTokenCount: 7 } }]
 ] as const)('tests %s and sends per-model settings', async (provider, host, response) => {
   request.mockResolvedValue({ ok: true, json: async () => response })
-  for (const [temperature, maxTokens] of [[0.2, 100], [0.9, 432]]) {
-    const { id } = providers.save({ ...input, provider, temperature, maxTokens, model: 'test-' + maxTokens })
+  const models = [
+    { model: 'test-a', temperature: 0.2, maxTokens: 100, apiKey: 'key-alpha' },
+    { model: 'test-b', temperature: 0.9, maxTokens: 432, apiKey: 'key-beta' }
+  ].map(settings => ({ ...settings, id: providers.save({ ...input, provider, ...settings }).id }))
+  expect(JSON.stringify(providers.list())).not.toMatch(/key-alpha|key-beta/)
+  await Promise.all(models.map(async ({ id, model }) => {
     expect(await providers.test(id, true)).toBe('연결 성공')
-    expect(await providers.run(id, 'hello', new AbortController().signal)).toEqual({ text: 'ok', tokens: 7 })
-    const [url, options] = request.mock.lastCall!
-    expect(new URL(url).hostname).toBe(host)
-    expect(url + options.body).not.toContain('private-key')
-    expect(JSON.stringify(options.headers)).toContain('private-key')
-    const body = JSON.parse(options.body)
-    const settings = body.generationConfig ?? body
-    expect(settings.temperature).toBe(temperature)
-    expect(settings.max_tokens ?? settings.max_completion_tokens ?? settings.maxOutputTokens).toBe(maxTokens)
+    expect(await providers.run(id, model, new AbortController().signal)).toEqual({ text: 'ok', tokens: 7 })
+  }))
+  expect(request).toHaveBeenCalledTimes(4)
+  for (const { model, temperature, maxTokens, apiKey } of models) {
+    const calls = request.mock.calls.filter(([url, options]) =>
+      provider === 'gemini' ? url.endsWith('/' + model + ':generateContent') : JSON.parse(options.body).model === model)
+    expect(calls).toHaveLength(2)
+    const prompts = calls.map(([url, options]) => {
+      expect(new URL(url).hostname).toBe(host)
+      expect(url + options.body).not.toMatch(/key-alpha|key-beta/)
+      const headers = new Headers(options.headers)
+      if (provider === 'openai') expect(headers.get('Authorization')).toBe('Bearer ' + apiKey)
+      else expect(headers.get(provider === 'gemini' ? 'x-goog-api-key' : 'x-api-key')).toBe(apiKey)
+      const body = JSON.parse(options.body)
+      const settings = body.generationConfig ?? body
+      expect(settings.temperature).toBe(temperature)
+      expect(settings.max_tokens ?? settings.max_completion_tokens ?? settings.maxOutputTokens).toBe(maxTokens)
+      return provider === 'gemini' ? body.contents[0].parts[0].text : body.messages[0].content
+    })
+    expect(prompts).toEqual(['Reply with OK.', model])
   }
   request.mockResolvedValueOnce({ ok: false, status: 401 })
   await expect(providers.test(providers.list()[0].id, true)).rejects.toThrow(/API 인증/)
+})
+
+it('dispatches only the surviving model when a deleted model is requested alongside it', async () => {
+  const removed = providers.save(input)
+  const active = providers.save({ ...input, model: 'model-2', apiKey: 'active-key' })
+  providers.remove(removed.id)
+  request.mockResolvedValue({ ok: true, json: async () => ({ choices: [{ message: { content: 'ok' } }] }) })
+  const signal = new AbortController().signal
+  await Promise.all([
+    expect(providers.run(removed.id, 'removed prompt', signal)).rejects.toThrow(/등록된 모델을 찾을 수 없습니다/),
+    expect(providers.run(active.id, 'active prompt', signal)).resolves.toMatchObject({ text: 'ok' })
+  ])
+  expect(request).toHaveBeenCalledTimes(1)
+  const [, options] = request.mock.lastCall!
+  expect(options.headers.Authorization).toBe('Bearer active-key')
+  expect(JSON.parse(options.body)).toMatchObject({ model: active.model, messages: [{ content: 'active prompt' }] })
+  expect(mocks.execFile).not.toHaveBeenCalled()
+})
+
+it.each(['api', 'cli'] as const)('rejects negative token limits before saving or dispatching %s', async mode => {
+  const repo = createModelRepository(db)
+  const service = createProviders(repo, vi.fn())
+  const saved = service.save({ ...input, mode })
+  const original = repo.find(saved.id)
+  const save = vi.spyOn(repo, 'save')
+  expect(() => service.save({ ...saved, maxTokens: -1, apiKey: 'replacement' })).toThrow(/생성 설정/)
+  expect(save).not.toHaveBeenCalled()
+  expect(repo.find(saved.id)).toEqual(original)
+  db.prepare('UPDATE models SET maxTokens = -1 WHERE id = ?').run(saved.id)
+  await expect(service.test(saved.id)).rejects.toThrow(/생성 설정/)
+  await expect(service.run(saved.id, 'prompt', new AbortController().signal)).rejects.toThrow(/생성 설정/)
+  expect(request).not.toHaveBeenCalled()
+  expect(mocks.execFile).not.toHaveBeenCalled()
 })
 
 it('redacts echoed keys, hides transport errors and skips cancelled requests', async () => {
@@ -145,6 +193,7 @@ it.each([
     const body = JSON.parse(request.mock.lastCall![1].body)
     const value = effort === 'default' ? undefined : effort
     expect(body.temperature).toBeUndefined()
+    if (provider === 'gemini') expect(body.generationConfig.temperature).toBe(input.temperature)
     expect(body.reasoning_effort).toBe(provider === 'openai' ? value : undefined)
     expect(body.output_config).toEqual(provider === 'anthropic' && value ? { effort } : undefined)
     expect(body.generationConfig?.thinkingConfig).toEqual(provider === 'gemini' && value ? { thinkingLevel: effort.toUpperCase() } : undefined)
