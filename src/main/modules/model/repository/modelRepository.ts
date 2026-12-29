@@ -1,5 +1,6 @@
+import type { Model } from '../dto/model'
 import type { DatabaseSync } from 'node:sqlite'
-import { defaultTimeoutSeconds, type StoredModel } from '../domain/settings'
+import { defaultTimeoutSeconds, selectCliMessage, validateSettings } from '../domain/settings'
 
 export function createModelRepository(db: DatabaseSync) {
   db.exec(`CREATE TABLE IF NOT EXISTS models (
@@ -11,24 +12,31 @@ export function createModelRepository(db: DatabaseSync) {
     db.exec(`ALTER TABLE models ADD COLUMN timeoutSeconds INTEGER NOT NULL DEFAULT ${defaultTimeoutSeconds}`)
   }
 
-  function save({ id, provider, mode, model, temperature, maxTokens, secret, timeoutSeconds = defaultTimeoutSeconds }: StoredModel) {
-    db.prepare(`INSERT INTO models (id,provider,mode,model,temperature,maxTokens,secret,timeoutSeconds)
-      VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET provider=excluded.provider,
-      mode=excluded.mode, model=excluded.model, temperature=excluded.temperature,
-      maxTokens=excluded.maxTokens, secret=excluded.secret, timeoutSeconds=excluded.timeoutSeconds`)
-      .run(id, provider, mode, model, temperature, maxTokens, secret, timeoutSeconds)
+  // Never load credentials, including when a stale ID targets a legacy row.
+  const columns = 'id, provider, mode, model, temperature, maxTokens, timeoutSeconds'
+  function save(input: Model) {
+    validateSettings(input)
+    const { id, provider, model, temperature, maxTokens, timeoutSeconds = defaultTimeoutSeconds } = input
+    const result = db.prepare(`INSERT INTO models (${columns})
+      VALUES (?,?,'cli',?,?,?,?) ON CONFLICT(id) DO UPDATE SET provider=excluded.provider,
+      model=excluded.model, temperature=excluded.temperature, maxTokens=excluded.maxTokens,
+      timeoutSeconds=excluded.timeoutSeconds WHERE models.mode='cli'`)
+      .run(id, provider, model, temperature, maxTokens, timeoutSeconds)
+    if (!result.changes) throw new Error(selectCliMessage)
   }
 
   return {
     save,
     find(id: string) {
-      return db.prepare('SELECT * FROM models WHERE id=?').get(id) as StoredModel | undefined
+      const row = db.prepare(`SELECT ${columns} FROM models WHERE id=?`).get(id)
+      if (row && row.mode !== 'cli') throw new Error(selectCliMessage)
+      return row as Model | undefined
     },
     list() {
-      return db.prepare('SELECT * FROM models ORDER BY rowid').all() as StoredModel[]
+      return db.prepare(`SELECT ${columns} FROM models WHERE mode='cli' ORDER BY rowid`).all() as Model[]
     },
     remove(id: string) {
-      db.prepare('DELETE FROM models WHERE id=?').run(id)
+      db.prepare("DELETE FROM models WHERE id=? AND mode='cli'").run(id)
     }
   }
 }

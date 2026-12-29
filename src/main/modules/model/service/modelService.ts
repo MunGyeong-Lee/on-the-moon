@@ -1,10 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { sealKey, openKey } from '../../../infrastructure/security/credentials'
 import type { Effort } from '../../agent/dto/agent'
 import type { Model, ModelInput } from '../dto/model'
-import { api, checkApi, APIConnectionError } from '../../../infrastructure/llm/api'
 import { cli, checkCli, CLIConnectionError } from '../../../infrastructure/llm/cli'
-import { defaultTimeoutSeconds, type StoredModel, publicModel, validateModelId, validateSettings, validateRequest } from '../domain/settings'
+import { defaultTimeoutSeconds, validateModelId, validateSettings, validateRequest } from '../domain/settings'
 import type { createModelRepository } from '../repository/modelRepository'
 
 export function createProviders(
@@ -20,51 +18,45 @@ export function createProviders(
 
   function save(input: ModelInput): Model {
     validateSettings(input)
-    const { provider, mode, model, temperature, maxTokens, apiKey } = input
+    const { provider, mode, model, temperature, maxTokens } = input
     const previous = input.id === undefined ? undefined : lookup(input.id)
     if (previous) ensureIdle(previous.id)
     const id = previous?.id ?? randomUUID()
-    const secret = mode === 'api'
-      ? sealKey(apiKey, previous?.provider === provider ? previous.secret : null)
-      : null
-    repo.save({ id, provider, mode, model, temperature, maxTokens, secret, timeoutSeconds: input.timeoutSeconds ?? previous?.timeoutSeconds })
-    return publicModel(lookup(id))
+    repo.save({ id, provider, mode, model, temperature, maxTokens, timeoutSeconds: input.timeoutSeconds ?? previous?.timeoutSeconds })
+    return lookup(id)
   }
 
   async function run(id: string, prompt: string, signal: AbortSignal, effort: Effort = 'default') {
     const row = lookup(id)
     validateRequest(row, prompt, effort)
     return withTimeout(row, signal, async (m, bounded) => {
-      const result = m.mode === 'cli'
-        ? { text: await cli(m, prompt, bounded, effort), tokens: null }
-        : await api(m, openKey(row.secret), prompt, bounded, effort)
+      const result = { text: await cli(m, prompt, bounded, effort), tokens: null }
       if (!result.text.trim()) throw new Error()
       return result
     })
   }
 
-  async function withTimeout<T>(row: StoredModel, signal: AbortSignal, call: (model: Model, bounded: AbortSignal) => Promise<T>) {
+  async function withTimeout<T>(row: Model, signal: AbortSignal, call: (model: Model, bounded: AbortSignal) => Promise<T>) {
     const deadline = new AbortController()
     const bounded = AbortSignal.any([signal, deadline.signal])
     const timer = setTimeout(() => deadline.abort(), (row.timeoutSeconds ?? defaultTimeoutSeconds) * 1000)
-    const m = publicModel(row)
     try {
       bounded.throwIfAborted()
-      const result = await call(m, bounded)
+      const result = await call(row, bounded)
       bounded.throwIfAborted()
       return result
     } catch (error) {
       if (signal.aborted) throw new DOMException('요청을 취소했습니다.', 'AbortError')
       if (bounded.aborted) throw new Error('응답 대기 시간이 초과되었습니다.')
-      if (error instanceof APIConnectionError || error instanceof CLIConnectionError) throw error
-      throw new Error(m.mode === 'cli' ? 'CLI 설치 및 로그인 상태와 모델 이름을 확인하세요.' : 'API 키, 모델 설정 및 네트워크 연결을 확인하세요.')
+      if (error instanceof CLIConnectionError) throw error
+      throw new Error('CLI 설치 및 로그인 상태와 모델 이름을 확인하세요.')
     } finally {
       clearTimeout(timer)
     }
   }
 
   return {
-    list: (): Model[] => repo.list().map(publicModel),
+    list: (): Model[] => repo.list(),
     save,
     remove(id: string): void {
       lookup(id)
@@ -79,9 +71,7 @@ export function createProviders(
       }
       const row = lookup(id)
       validateSettings(row)
-      return withTimeout(row, signal, (m, bounded) => m.mode === 'cli'
-        ? checkCli(m, bounded)
-        : checkApi(m, openKey(row.secret), bounded))
+      return withTimeout(row, signal, checkCli)
     },
     run
   }
