@@ -1,3 +1,4 @@
+import type { ModelSelection } from '../dto/run'
 import type { createAgents } from '../../agent/service/agentService'
 import type { createSessions } from '../../conversation/service/conversationService'
 import type { Agent, Effort, Provider, Run, Step } from '../../../../shared'
@@ -53,6 +54,27 @@ export function createRuns(
     if (!provider || (manualProvider !== undefined && provider !== manualProvider))
       throw new Error('선택한 공급자와 실행 모델이 일치하지 않습니다.')
     return provider
+  }
+
+  function validateSelectionSession(sessionId: string, project: string) {
+    if (sessions.get(sessionId, project).project !== project)
+      throw new Error('대화 세션의 프로젝트가 일치하지 않습니다.')
+  }
+
+  function recordSelection(sessionId: string, project: string, modelId: string): ModelSelection {
+    if (closed) throw new Error('실행 큐가 종료되었습니다.')
+    validateSelectionSession(sessionId, project)
+    if (typeof modelId !== 'string' || !modelId.trim()) throw new Error('등록된 모델을 선택하세요.')
+    const { modelName } = agents.resolve(project, { role: '대화', modelId, effort: 'default' }, modelId)
+    const provider = currentProvider(modelId)
+    const selection = { sessionId, project, modelId, modelName, provider, createdAt: Date.now() }
+    repo.recordSelection(selection)
+    return selection
+  }
+
+  function listSelections(sessionId: string, project: string): ModelSelection[] {
+    validateSelectionSession(sessionId, project)
+    return repo.listSelections(sessionId, project)
   }
 
   function conversationPrompt(run: Run, item: Step) {
@@ -153,5 +175,5 @@ export function createRuns(
       throw new Error('대기 또는 실행 중인 모델은 작업 종료 후 변경하세요.')
   }
 
-  return { list, start, cancel, close, ensureIdle }
+  return { list, recordSelection, listSelections, start, cancel, close, ensureIdle }
 }

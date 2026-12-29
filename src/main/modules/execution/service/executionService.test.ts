@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createAgents } from '../../agent/service/agentService'
@@ -39,8 +42,8 @@ const list = () => [
 ] as const satisfies ReturnType<Parameters<typeof createRuns>[1]['list']>
 
 let db: DatabaseSync
-function setup() {
-  db = new DatabaseSync(':memory:')
+function setup(path = ':memory:') {
+  db = new DatabaseSync(path)
   const run = vi.fn<Parameters<typeof createRuns>[1]['run']>()
   const changed = vi.fn()
   const queue = createRuns(createExecutionRepository(db), { run, list }, changed, sessions, agents)
@@ -462,4 +465,55 @@ it('keeps orphaned turns in run details but excludes them on direct switch and s
     ['resume', 'other', 'secret'], ['retry', 'private', 'hidden'], ['child', 'private', 'hidden']
   ])
   queue.close()
+})
+
+it('keeps running and queued calls intact when selecting the next model', async () => {
+  const { queue, run } = setup()
+  const gate = deferredResponse()
+  run.mockReturnValueOnce(gate.promise)
+    .mockResolvedValueOnce({ text: 'second', tokens: 2 })
+    .mockResolvedValueOnce({ text: 'third', tokens: 3 })
+  queue.start('a', 'first request')
+  queue.start('a', 'second request')
+  await Promise.resolve()
+  const before = queue.list()
+  expect(before.map(row => row.status)).toEqual(['queued', 'running'])
+  const selected = queue.recordSelection('home', 'A', 'b')
+  expect(queue.list()).toEqual(before)
+  expect(run).toHaveBeenCalledTimes(1)
+  expect(run.mock.calls[0][2].aborted).toBe(false)
+  queue.start(selected.modelId, 'third request')
+  gate.resolve({ text: 'first', tokens: 1 })
+  await vi.waitFor(() => expect(queue.list().map(row => row.status)).toEqual(Array(3).fill('completed')))
+  expect(run.mock.calls.map(call => call[0])).toEqual(['a', 'a', 'b'])
+  expect(run.mock.calls[2][1]).toBe('third request')
+  expect(queue.list().reverse().map(row => [row.modelId, row.provider, row.response, row.steps[1].tokens]))
+    .toEqual([['a', 'openai', 'first', 1], ['a', 'openai', 'second', 2], ['b', 'anthropic', 'third', 3]])
+  expect(queue.listSelections('home', 'A')).toEqual([selected])
+})
+
+it('restores ordered selection snapshots without creating runs or granting history access', ({ onTestFinished }) => {
+  const directory = mkdtempSync(join(tmpdir(), 'model-selections-'))
+  onTestFinished(() => rmSync(directory, { recursive: true, force: true }))
+  const path = join(directory, 'history.db')
+  const { queue, run, changed } = setup(path)
+  const first = queue.recordSelection('one', 'A', 'a')
+  const second = queue.recordSelection('one', 'A', 'b')
+  expect(second).toMatchObject({ sessionId: 'one', project: 'A', modelId: 'b', modelName: 'Beta', provider: 'anthropic' })
+  for (const id of ['', 'missing']) expect(() => queue.recordSelection('one', 'A', id)).toThrow()
+  expect(() => queue.recordSelection('foreign', 'A', 'b')).toThrow()
+  expect(() => queue.recordSelection('missing', 'A', 'b')).toThrow()
+  queue.close()
+  db.close()
+  db = new DatabaseSync(path)
+  const repo = createExecutionRepository(db)
+  const restored = createRuns(repo, { run, list: () => [] }, changed, sessions, agents)
+  expect(restored.listSelections('one', 'A')).toEqual([first, second])
+  expect(restored.listSelections('two', 'A')).toEqual([])
+  expect(restored.listSelections('foreign', 'B')).toEqual([])
+  expect(() => restored.listSelections('one', 'B')).toThrow()
+  expect(restored.list()).toEqual([])
+  expect(run).not.toHaveBeenCalled()
+  expect(repo.allowsHistory('one', 'anthropic')).toBe(false)
+  expect(repo.allowsHistory('one', 'openai')).toBe(false)
 })

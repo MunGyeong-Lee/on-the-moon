@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { createMessageService } from '../../conversation/service/messageService'
 import type { Provider } from '../../model/dto/model'
-import type { Run } from '../dto/run'
+import type { ModelSelection, Run } from '../dto/run'
 
 type Snapshot = Omit<Run, 'prompt' | 'response'> & { messageId: string }
 
@@ -10,6 +10,15 @@ export function createExecutionRepository(db: DatabaseSync) {
   db.exec(`CREATE TABLE IF NOT EXISTS session_provider_grants (
     session_id TEXT NOT NULL, provider TEXT NOT NULL, PRIMARY KEY (session_id, provider)
   )`)
+  db.exec(`CREATE TABLE IF NOT EXISTS model_selections (
+    id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, project TEXT NOT NULL,
+    model_id TEXT NOT NULL, model_name TEXT NOT NULL, provider TEXT NOT NULL, created_at INTEGER NOT NULL
+  )`)
+  const insertSelection = db.prepare(`INSERT INTO model_selections
+    (session_id, project, model_id, model_name, provider, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
+  const readSelections = db.prepare(`SELECT session_id AS sessionId, project, model_id AS modelId,
+    model_name AS modelName, provider, created_at AS createdAt FROM model_selections
+    WHERE session_id = ? AND project = ? ORDER BY created_at, id`)
   const messages = createMessageService(db)
   const grant = db.prepare('INSERT INTO session_provider_grants VALUES (?, ?) ON CONFLICT DO NOTHING')
   const lookup = db.prepare('SELECT 1 FROM session_provider_grants WHERE session_id = ? AND provider = ?')
@@ -73,5 +82,14 @@ export function createExecutionRepository(db: DatabaseSync) {
     })
   }
 
-  return { list, save, allowsHistory, saveWithGrant }
+  function recordSelection(selection: ModelSelection) {
+    const { sessionId, project, modelId, modelName, provider, createdAt } = selection
+    insertSelection.run(sessionId, project, modelId, modelName, provider, createdAt)
+  }
+
+  function listSelections(sessionId: string, project: string): ModelSelection[] {
+    return readSelections.all(sessionId, project) as ModelSelection[]
+  }
+
+  return { list, save, allowsHistory, saveWithGrant, recordSelection, listSelections }
 }
