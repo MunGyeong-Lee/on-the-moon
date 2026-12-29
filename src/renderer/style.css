@@ -45,7 +45,7 @@ article{margin:8px 0 24px}
 .composer{border:1px solid #43455e;background:#1e2032;border-radius:16px;margin:12px max(20px,calc((100% - 46rem)/2)) 22px;padding:12px;box-shadow:0 6px 24px #0002}
 .composer:focus-within{border-color:var(--accent)}
 textarea{width:100%;resize:none;background:none;border:0;padding:4px 6px}
-textarea:focus-visible{outline:none}
+textarea:focus-visible{border-radius:6px}
 .composer select{width:auto;max-width:80%;font-size:12px}
 .composer button.primary{padding:10px;border-radius:50%}
 aside section{padding:16px}
@@ -58,7 +58,10 @@ section p{margin:16px 0}
 .badge{gap:5px;font-size:12px;white-space:nowrap;flex:none;color:var(--sub)}
 .badge svg{width:14px;height:14px;color:inherit}
 .running,.completed,footer span:first-child svg{color:var(--green)}
-.queued{color:#ffca80}
+.waitingForResponse{color:#ffca80}
+.legend .badge{justify-content:center;margin-top:6px}
+.legend .badge svg{margin:0;width:14px;height:14px}
+.prompt,.answer,.runPrompt,textarea,pre{word-break:keep-all;overflow-wrap:anywhere}
 .failed,.danger{color:#ffacb8}
 details{position:relative;border:1px solid var(--line);border-radius:10px;margin:16px 0;background:var(--bg)}
 details.connected:before{content:"";height:16px;position:absolute;top:-17px;left:21px;border-left:1px solid #746c9b}
