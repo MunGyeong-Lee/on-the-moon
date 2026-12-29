@@ -25,7 +25,7 @@ export function registerInbox(repository: Inbox, notify: (id: number) => void) {
 }
 
 type Ports = {
-  execute(assignment: Assignment & { cwd?: string; stepId: string; parentStepIds: string[] }, send: (message: WorkerMessage | WorkerReport) => Promise<void>,
+  execute(assignment: Assignment & { cwd?: string; base?: string; stepId: string; parentStepIds: string[] }, send: (message: WorkerMessage | WorkerReport) => Promise<void>,
     reportApproval: (decisionId: string) => void): Promise<void>
   relay(message: MainMessage): Promise<void>
   decide(message: MainMessage & { kind: 'decision' }): Promise<void>
@@ -116,7 +116,7 @@ export function createLocalTasks(storage?: ReviewStorage) {
     trees.delete(row.runId)
   }
 
-  async function execute(project: string, runId: string, directory: string, write: (cwd: string) => Promise<void>) {
+  async function execute(project: string, runId: string, directory: string, write: (cwd: string, base?:string) => Promise<void>) {
     const root = await realpath(directory)
     if (!await isRepository(root)) return sequentialWrite(root, write)
     const tree = await createWorktree(root, storage?.directory)
@@ -130,7 +130,7 @@ export function createLocalTasks(storage?: ReviewStorage) {
     trees.set(runId, entry)
     busy.add(runId)
     try {
-      await write(tree.path)
+      await write(tree.path, tree.base)
     } finally {
       try {
         await tree.remove()

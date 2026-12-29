@@ -564,9 +564,9 @@ export function createRuns(
                 throw new Error('실행 상태 또는 작업 폴더가 변경되었습니다.')
             }
             checkWorkspace()
-            await localTasks.execute(assignment.project, run.id, directory, async cwd => {
+            await localTasks.execute(assignment.project, run.id, directory, async (cwd, base) => {
               checkWorkspace()
-              await ports.execute({ ...child, cwd }, send)
+              await ports.execute({ ...child, cwd, base }, send)
             })
           } else await ports.execute(child, send)
           if (closed) throw new Error('실행 큐가 종료되었습니다.')
