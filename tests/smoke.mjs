@@ -1460,6 +1460,11 @@ esac
   const planCard = reopened.locator('.decision').filter({hasText:'하위 작업 계획 확인'})
   await planCard.getByText(/planned-one.*planned-two/s).waitFor()
   assert.equal(editCalls,beforePlan)
+  const flowTab=reopened.getByRole('button',{name:'작업 흐름',exact:true})
+  await flowTab.click()
+  await reopened.getByText('계획 확인 대기 · 하위 작업 배정 전').waitFor({timeout:5000})
+  assert.equal(editCalls,beforePlan)
+  await reopened.getByRole('button',{name:'결정사항',exact:true}).click()
   await planCard.getByRole('button',{name:'승인',exact:true}).click()
   const approvals = reopened.locator('.decision').filter({hasText:'CLI 격리 편집'}).filter({hasText:'응답 대기'})
   await approvals.nth(1).waitFor()
@@ -1507,6 +1512,15 @@ esac
       assert.equal(additions[0],'+planned-'+id)
       steps.set(id,child.steps[0])
       await reopened.evaluate(args=>window.moon.orchestration.finish(...args),[...args,review.revision,'discard'])
+    }
+    await flowTab.click()
+    await reopened.getByLabel('실행 선택',{exact:true}).selectOption(held)
+    const graph=reopened.getByRole('region',{name:'하위 작업 관계'})
+    for (const child of children) {
+      const node=graph.locator('[data-run="'+child.id+'"]')
+      await node.waitFor({timeout:5000})
+      assert.deepEqual(await node.locator('[data-parent]').evaluateAll(nodes=>nodes.map(n=>n.dataset.parent)),child.steps[0].dependsOn)
+      assert.match(await node.locator('button').first().innerText(),child.status==='completed'?/완료/:/실패/)
     }
     assert.deepEqual([...steps.keys()].sort(),expected)
     for (const [id,step] of steps) {
