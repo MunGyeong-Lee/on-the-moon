@@ -40,16 +40,28 @@ async function executable(name: string, directories: string[]) {
 }
 
 async function sandbox(command: string, work?: string, versionOnly = false) {
-  // A version probe never needs a login. Gemini's shared profile is not approved.
-  const anonymous = versionOnly || command === 'gemini'
-  const HOME = anonymous ? '/private/var/empty' : homedir()
+  const HOME = versionOnly ? '/private/var/empty' : homedir()
   const auth = new Map([['codex', '.codex/auth.json'], ['claude', '.claude/.credentials.json'],
     ['gemini', '.gemini/oauth_creds.json']]).get(command)
   if (process.platform !== 'darwin' || !auth) throw new Error('지원하지 않는 CLI입니다.')
   const directories = (process.env.PATH ?? '').split(delimiter).filter(isAbsolute)
   const cli = await executable(command, directories)
   const node = await executable('node', directories).catch(() => '/usr/bin/false')
-  const args = ['-D', 'HOME=' + HOME, '-D', 'CLI=' + cli, '-D', 'NODE=' + node, '-D', 'AUTH=' + (anonymous ? '/dev/null' : join(HOME, auth))]
+  const credential = versionOnly ? '/dev/null' : join(HOME, auth)
+  const failureHint = command === 'gemini' && !versionOnly
+    ? 'Gemini CLI 실행에 실패했습니다. 기존 로그인을 확인하세요. 추가 설정 접근은 차단됩니다.'
+    : undefined
+  if (failureHint) {
+    // Check metadata only, without following profile or credential links.
+    try {
+      if (await realpath(HOME) !== HOME || !(await lstat(dirname(credential))).isDirectory()) throw new Error()
+      const stat = await lstat(credential)
+      if (!stat.isFile() || stat.nlink !== 1) throw new Error()
+    } catch {
+      throw new Error(failureHint)
+    }
+  }
+  const args = ['-D', 'HOME=' + HOME, '-D', 'CLI=' + cli, '-D', 'NODE=' + node, '-D', 'AUTH=' + credential]
   let rules = profile
   if (command === 'gemini' && cli.endsWith('/@google/gemini-cli/bundle/gemini.js')) {
     args.push('-D', 'BUNDLE=' + dirname(cli))
@@ -61,7 +73,7 @@ async function sandbox(command: string, work?: string, versionOnly = false) {
   }
   args.push('-p', rules, cli)
   const env: NodeJS.ProcessEnv = { PATH: dirname(node) + ':/usr/bin:/bin', HOME, LANG: 'en_US.UTF-8' }
-  return { file: '/usr/bin/sandbox-exec', args, env, cwd: work ?? '/' }
+  return { file: '/usr/bin/sandbox-exec', args, env, failureHint, cwd: work ?? '/' }
 }
 
 export async function readOnlySandbox(command: string, versionOnly = false) {
@@ -112,7 +124,7 @@ export async function runCoding(model: Model, cwd: string, prompt: string, signa
     const child = spawn(launch.file, [...launch.args, ...options], {
       cwd, detached: true, env: launch.env, stdio: ['pipe', 'ignore', 'ignore']
     })
-    const failure = new Error('격리된 CLI 편집에 실패했습니다.')
+    const failure = new Error(launch.failureHint ?? '격리된 CLI 편집에 실패했습니다.')
     const stop = () => {
       if (child.pid) {
         try { process.kill(-child.pid, 'SIGKILL') } catch { /* Process group already exited. */ }

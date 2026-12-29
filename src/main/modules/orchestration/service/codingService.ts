@@ -53,7 +53,9 @@ export function createCodingService(
       try {
         await runCoding(model, cwd, prompt, signal)
       } catch {
-        failures.set(task.id, 'CLI 편집 실패 · 설치와 로그인 및 격리 권한을 확인하세요.')
+        failures.set(task.id, model.provider === 'gemini'
+          ? 'Gemini CLI 편집 실패 · 기존 로그인 파일을 확인하세요. 추가 설정 접근과 인증 갱신 쓰기는 차단됩니다.'
+          : 'CLI 편집 실패 · 설치와 로그인 및 격리 권한을 확인하세요.')
         await send({kind:'error', text:'격리 편집 실패'})
         throw new Error('편집 실패')
       } finally {
