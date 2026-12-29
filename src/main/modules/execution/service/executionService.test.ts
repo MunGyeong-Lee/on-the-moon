@@ -1,6 +1,6 @@
 import { createBudget } from '../../budget/service/budgetService'
 import { createDecisionService, createDecisionStore } from '../../decision/service/decisionService'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -524,9 +524,8 @@ it('restores ordered selection snapshots without creating runs or granting histo
   expect(repo.allowsHistory('one', 'openai')).toBe(false)
 })
 
-vi.mock('../../../infrastructure/llm/coding', () => ({ readOnlySandbox: async (file: string) => ({ file, args: [], cwd: '/', env: {} }) }))
-const execFile = vi.hoisted(() => vi.fn())
-vi.mock('node:child_process', () => ({ execFile }))
+vi.mock('../../../infrastructure/llm/coding', () => ({ executeCli: executeCli, readOnlySandbox: async (file: string) => ({ file, args: [], cwd: '/', env: {} }) }))
+const executeCli = vi.hoisted(() => vi.fn())
 it('rejects a retired model before queueing and preserves unknown CLI usage', async ({ onTestFinished }) => {
   const directory = mkdtempSync(join(tmpdir(), 'call-usage-'))
   onTestFinished(() => rmSync(directory, { recursive: true, force: true }))
@@ -538,7 +537,7 @@ it('rejects a retired model before queueing and preserves unknown CLI usage', as
   const cliModel = providers.save({ ...settings, mode: 'cli' })
   const request = vi.fn()
   vi.stubGlobal('fetch', request)
-  execFile.mockImplementationOnce((_command, _args, _options, done) => {
+  executeCli.mockImplementationOnce((_command, _args, _options, done) => {
     done(null, 'cli answer')
     return {}
   })
@@ -553,7 +552,7 @@ it('rejects a retired model before queueing and preserves unknown CLI usage', as
     const cliId = queue.start(cliModel.id, 'second')
     await vi.waitFor(() => expect(queue.list().map(run => run.status)).toEqual(['completed']))
     expect(request).not.toHaveBeenCalled()
-    expect(execFile).toHaveBeenCalledTimes(1)
+    expect(executeCli).toHaveBeenCalledTimes(1)
     expect(record).toHaveBeenCalledTimes(1)
     expect(JSON.stringify([record.mock.calls, queue.list()])).not.toContain(key)
     queue.close()
@@ -575,7 +574,7 @@ it('rejects a retired model before queueing and preserves unknown CLI usage', as
     expect(JSON.stringify(restored)).not.toContain(key)
   } finally {
     vi.unstubAllGlobals()
-    execFile.mockReset()
+    executeCli.mockReset()
   }
 })
 
@@ -670,4 +669,67 @@ it.each([false, true])('holds FIFO at exactly 100 percent and resumes once with 
   } finally {
     queue.close()
   }
+})
+
+it('kills both CLI groups including descendants ignoring SIGTERM and saves the queued request', async () => {
+  const { executeCli } = await vi.importActual<typeof import('../../../infrastructure/llm/coding')>('../../../infrastructure/llm/coding')
+  const { queue, run } = setup()
+  const cwd = mkdtempSync(join(tmpdir(), 'shutdown-cli-'))
+  const leaders: number[] = []
+  const descendant = `
+    process.on('SIGTERM', () => {})
+    require('node:fs').writeFileSync(String(process.ppid), String(process.pid))
+    setInterval(() => {}, 1000)
+  `
+  const script = `
+    process.on('SIGTERM', () => {})
+    require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(descendant)}])
+    setInterval(() => {}, 1000)
+  `
+  run.mockImplementation((_model, _prompt, signal) => new Promise((_resolve, reject) => {
+    const child = executeCli(process.execPath, ['-e', script], { cwd, env: {}, signal, maxBuffer: 1024 }, reject)
+    leaders.push(child.pid!)
+    child.stdin.end()
+  }))
+  try {
+    queue.start('a', 'first', 'one', main)
+    queue.start('a', 'queued', 'two', main)
+    queue.start('a', 'second', 'foreign', main)
+    await vi.waitFor(() => {
+      expect(leaders).toHaveLength(2)
+      for (const pid of leaders) expect(Number(readFileSync(join(cwd, String(pid))))).toBeGreaterThan(1)
+    }, { timeout: 3000 })
+    const pids = [...leaders, ...leaders.map(pid => Number(readFileSync(join(cwd, String(pid)))))]
+    queue.close()
+    await vi.waitFor(() => {
+      for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }))
+    })
+    expect(run).toHaveBeenCalledTimes(2)
+    expect(queue.list().map(row => row.status)).toEqual(['cancelled', 'cancelled', 'cancelled'])
+  } finally {
+    queue.close()
+    rmSync(cwd, { recursive: true, force: true })
+  }
+})
+
+it('reports a failed shutdown write and still interrupts the other requests', async () => {
+  const { queue, run } = setup()
+  const gate = deferredResponse()
+  run.mockReturnValue(gate.promise)
+  const first = queue.start('a', 'first', 'one', main)
+  queue.start('a', 'queued', 'two', main)
+  queue.start('a', 'second', 'foreign', main)
+  await Promise.resolve()
+  db.exec(`CREATE TRIGGER fail_stop BEFORE UPDATE ON runs WHEN OLD.id = '${first}'
+    BEGIN SELECT RAISE(ABORT, 'write failed'); END`)
+  expect(() => queue.close()).toThrow(/저장하지 못했습니다/)
+  expect(run.mock.calls.map(call => call[2].aborted)).toEqual([true, true])
+  gate.resolve({ text: 'late', tokens: 1 })
+  await gate.promise
+  expect(queue.list().map(row => row.status)).toEqual(['cancelled', 'cancelled', 'running'])
+  db.exec('DROP TRIGGER fail_stop')
+  const restored = createRuns(createExecutionRepository(db), { run, list }, vi.fn(), sessions, agents)
+  expect(restored.list().map(row => row.status)).toEqual(['cancelled', 'cancelled', 'cancelled'])
+  expect(run).toHaveBeenCalledTimes(2)
+  restored.close()
 })

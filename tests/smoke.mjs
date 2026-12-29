@@ -1449,7 +1449,7 @@ esac
     const call=inspection.prepare('SELECT * FROM call_usage WHERE run_id=?').all(interrupted.runId)
     assert.equal(call.length,1)
     assert.equal(call[0].tokens,null)
-    assert.equal(JSON.parse(inspection.prepare('SELECT snapshot FROM runs WHERE id=?').get(interrupted.runId).snapshot).status,'failed')
+    assert.equal(JSON.parse(inspection.prepare('SELECT snapshot FROM runs WHERE id=?').get(interrupted.runId).snapshot).status,'cancelled')
     const restoredPage=await open(budgetDir)
     const afterInterrupt = await reports(restoredPage)
     assert.deepEqual(afterInterrupt.slice(0,received.length-1),received.slice(1))

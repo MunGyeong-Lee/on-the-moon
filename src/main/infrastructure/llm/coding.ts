@@ -105,6 +105,52 @@ async function validate(cwd: string) {
 }
 
 // The caller binds the approved request to this project's worktree before invoking us.
+function superviseGroup(child: ReturnType<typeof spawn>, signal: AbortSignal) {
+  const stop = () => {
+    if (!child.pid) return
+    try { process.kill(-child.pid, 'SIGKILL') }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') console.error('CLI 프로세스 그룹 종료 실패')
+    }
+  }
+  signal.addEventListener('abort', stop, { once: true })
+  // Descendants may keep pipes open after their leader exits.
+  child.once('exit', stop)
+  child.once('close', () => signal.removeEventListener('abort', stop))
+  return stop
+}
+
+export function executeCli(file: string, args: string[],
+  options: { cwd: string, env: NodeJS.ProcessEnv, signal: AbortSignal, maxBuffer: number },
+  done: (error: NodeJS.ErrnoException | null, stdout: string) => void) {
+  const { cwd, env, signal, maxBuffer } = options
+  signal.throwIfAborted()
+  const child = spawn(file, args, { cwd, env, detached: true })
+  const stop = superviseGroup(child, signal)
+  const chunks: Buffer[] = []
+  let failure: NodeJS.ErrnoException | undefined
+  function fail(error: Error) {
+    failure ??= error
+    stop()
+  }
+  for (const stream of [child.stdout, child.stderr]) {
+    let bytes = 0
+    stream.on('error', fail)
+    stream.on('data', (chunk: Buffer) => {
+      bytes += chunk.length
+      if (bytes > maxBuffer) fail(new Error('CLI 출력 한도 초과'))
+      else if (stream === child.stdout) chunks.push(chunk)
+    })
+  }
+  child.stdin.on('error', fail)
+  child.once('error', fail)
+  child.once('close', code => {
+    const error = failure ?? (code === 0 && !signal.aborted ? null : new Error('CLI 실행 중단'))
+    done(error, error ? '' : Buffer.concat(chunks).toString('utf8'))
+  })
+  return child
+}
+
 export async function runCoding(model: Model, cwd: string, prompt: string, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted()
   const name = model.model
@@ -125,16 +171,9 @@ export async function runCoding(model: Model, cwd: string, prompt: string, signa
       cwd, detached: true, env: launch.env, stdio: ['pipe', 'ignore', 'ignore']
     })
     const failure = new Error(launch.failureHint ?? '격리된 CLI 편집에 실패했습니다.')
-    const stop = () => {
-      if (child.pid) {
-        try { process.kill(-child.pid, 'SIGKILL') } catch { /* Process group already exited. */ }
-      }
-    }
-    signal.addEventListener('abort', stop, { once: true })
+    const stop = superviseGroup(child, signal)
     child.once('error', () => reject(failure))
     child.once('close', code => {
-      signal.removeEventListener('abort', stop)
-      stop()
       if (signal.aborted) reject(signal.reason)
       else if (code === 0) resolve()
       else reject(failure)

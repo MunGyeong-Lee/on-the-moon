@@ -1,3 +1,4 @@
+import { stopCliCalls } from './infrastructure/llm/cli'
 import { createCodingService } from './modules/orchestration/service/codingService'
 import { createReviewRepository } from './modules/orchestration/repository/reviewRepository'
 import { app, BrowserWindow, dialog, session } from 'electron'
@@ -91,10 +92,15 @@ else {
       event.preventDefault()
       if (shutdown.signal.aborted) return
       shutdown.abort()
-      void edit.drain().then(() => {
-        unregisterInbox()
-        runs.close()
-        db.close()
+      const cliStopped = stopCliCalls()
+      unregisterInbox()
+      try { runs.close() } catch {
+        dialog.showErrorBox('종료 중 저장 실패', '일부 실행의 중단 상태를 저장하지 못했습니다.')
+      }
+      void Promise.allSettled([edit.drain(), cliStopped]).then(() => {
+        try { db.close() } catch {
+          dialog.showErrorBox('종료 중 오류', '데이터베이스를 정상적으로 닫지 못했습니다.')
+        }
         drained = true
         app.quit()
       })
