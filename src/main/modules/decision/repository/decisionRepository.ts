@@ -66,7 +66,7 @@ export function createDecisionRepository(db: DatabaseSync) {
         .run(requestId, fingerprint, requestId, sessionId, requestId, sessionId, requestId)
       if (!result.changes) throw new Error('이어갈 수 없는 요청입니다.')
     },
-    update(sessionId: string, id: string, status: 'approved' | 'rejected') {
+    update(sessionId: string, id: string, status: 'approved' | 'rejected' | 'cancelled') {
       const result = db.prepare("UPDATE decisions SET status=? WHERE sessionId=? AND id=? AND status='waiting'")
         .run(status, sessionId, id)
       if (!result.changes) throw new Error('대기 중인 결정이 없습니다.')

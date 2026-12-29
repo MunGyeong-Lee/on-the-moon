@@ -15,7 +15,7 @@ const presets:Record<Provider,PermissionPreset[]> = {
 }
 const names = {ask:'Ask for approval',acceptEdits:'Accept edits',approveForMe:'Approve for me',fullAccess:'Full access'}
 const kinds = {execution:'실행 승인',decision:'AI 결정',model:'모델 변경',configure:'모델 설정 필요'}
-const states = {waiting:'응답 대기',automatic:'자동 결정',approved:'승인됨',rejected:'거절됨'}
+const states = {waiting:'응답 대기',automatic:'자동 결정',approved:'승인됨',rejected:'거절됨',cancelled:'종료로 취소됨'}
 const api=window.moon.decisions
 
 export function useDecisions(sessionId:string){

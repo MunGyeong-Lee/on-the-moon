@@ -23,7 +23,7 @@ export type DecisionSettings = { selfDrive: boolean; allowedModelIds: string[]; 
 export type DecisionAnswer = 'approve' | 'reject'
 export type DecisionRecord = {
   id: string; sessionId: string; kind: 'decision' | 'model' | 'execution' | 'configure'
-  status: 'waiting' | 'approved' | 'rejected' | 'automatic'
+  status: 'waiting' | 'approved' | 'rejected' | 'automatic' | 'cancelled'
   title: string; reason: string; modelId?: string; createdAt: number
 }
 
