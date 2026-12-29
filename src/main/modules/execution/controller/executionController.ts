@@ -14,6 +14,8 @@ export function registerExecutionController(handle: Handle, runs: ReturnType<typ
     runs.listSelections(requireText(sessionId, '세션'), requireText(project, '프로젝트')))
   handle('runs:list', runs.list)
   handle('runs:start', runs.start)
+  handle('runs:inspectResume', (id: unknown, session: unknown, project: unknown) =>
+    runs.inspectResume(requireText(id, '실행'), requireText(session, '세션'), requireText(project, '프로젝트')))
   handle('runs:resume', (id: unknown, session: unknown, project: unknown) =>
     runs.resume(requireText(id, '실행'), requireText(session, '세션'), requireText(project, '프로젝트')))
   handle('runs:cancel', runs.cancel)
