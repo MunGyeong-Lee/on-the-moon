@@ -1,3 +1,4 @@
+import type { Registration } from '../../execution/dto/run'
 import { parsePlan, planPrompt } from '../domain/plan'
 import type { Task } from '../dto/task'
 import { permissionFor } from '../../decision/domain/policy'
@@ -11,7 +12,7 @@ import type { createBudget } from '../../budget/service/budgetService'
 import type { createMetrics } from '../../metrics/service/metricsService'
 import type { Model } from '../../model/dto/model'
 
-type Request = { project: string; rootId: string; directory: string; model: Model; prompt: string; planned?: boolean; automatic?: boolean }
+type Request = { project: string; rootId: string; directory: string; model: Model; prompt: string; planned?: boolean; automatic?: boolean; interruption?: AbortSignal }
 type Approval = Request & { runId: string; preset: string }
 
 export function createCodingService(
@@ -25,12 +26,13 @@ export function createCodingService(
   const failures = new Map<string, string>()
   function validate(input: Request) {
     shutdown.throwIfAborted()
+    input.interruption?.throwIfAborted()
     const { project, rootId, directory, model } = input
     if (projects.resolveWorkspace(project, '.') !== directory) throw new Error('작업 폴더가 변경되었습니다.')
     const current = models().find(item => item.id === model.id)
     if (!current || current.mode !== 'cli' || current.provider !== model.provider || current.model !== model.model)
       throw new Error('CLI 모델을 다시 선택하세요.')
-    if (input.planned) {
+    if (input.planned || input.interruption) {
       const policy = decisions.settings(project)
       if (policy.selfDrive !== input.automatic || (policy.selfDrive && !policy.allowedModelIds.includes(model.id)))
         throw new Error('Self Drive 설정과 프로젝트 허용 모델을 확인하세요.')
@@ -48,7 +50,7 @@ export function createCodingService(
       if (decisions.settings(input.project).presets[input.model.provider] !== input.preset)
         throw new Error('권한 설정이 변경되었습니다.')
       const { model, project, prompt } = input
-      const signal = AbortSignal.any([shutdown, AbortSignal.timeout((model.timeoutSeconds ?? 120) * 1000)])
+      const signal = AbortSignal.any([input.interruption ?? shutdown, AbortSignal.timeout((model.timeoutSeconds ?? 120) * 1000)])
       const createdAt = Date.now()
       try {
         await runCoding(model, cwd, prompt, signal)
@@ -76,7 +78,7 @@ export function createCodingService(
       if (permission === 'unsupported') return false
       const input = { ...request, runId, preset }
       const action = {kind:'execution', action:'edit',
-        reason: [request.project, directory, request.model.model, ...(request.planned ? [request.prompt] : []), '원본 요청 ' + request.rootId,
+        reason: [request.project, directory, request.model.model, ...(request.planned || request.interruption ? [request.prompt] : []), '원본 요청 ' + request.rootId,
           '격리 폴더에서만 편집하며 원본 반영은 별도로 선택합니다.'].join(' · ')} as const
       const binding = {ownerKey: randomUUID(), project: request.project, prompt: request.prompt,
         modelId: request.model.id, provider: request.model.provider, mode: request.model.mode}
@@ -84,7 +86,7 @@ export function createCodingService(
       if (permission === 'waiting') {
         if (record.status !== 'waiting') return false
         reportWaiting()
-        if (!await decisions.waitForApproval(sessionId, runId, shutdown)) {
+        if (!await decisions.waitForApproval(sessionId, runId, request.interruption ?? shutdown)) {
           failures.set(task.id, '편집 승인을 취소했습니다.')
           return false
         }
@@ -136,16 +138,27 @@ export function createCodingService(
 
   const active = new Set<string>()
   const tails = new Map<string, Promise<void>>()
-  async function edit(project: string, rootId: string, planned: boolean) {
+  async function edit(project: string, rootId: string, planned: boolean, registration?: Registration, interruption?: AbortSignal) {
     const root = runs.list().find(row => row.id === rootId && row.project === project)
     if (!root?.sessionId || root.status !== 'completed' || (root.messageId ?? root.id) !== rootId)
       throw new Error('완료된 원본 요청을 선택하세요.')
+    if (registration) {
+      const source = runs.list().find(row => row.id === registration.sourceId && row.project === project)
+      if (!source || source.sessionId !== root.sessionId || source.provider !== root.provider)
+        throw new Error('원래 대화와 공급자가 달라 편집을 보류했습니다.')
+    }
     if (active.has(rootId)) throw new Error('이미 편집을 요청했습니다.')
     const model = models().find(item => item.id === root.modelId)
     if (!model || model.provider !== root.provider || model.model !== root.modelName)
       throw new Error('CLI 모델로 새 대화를 진행한 후 편집하세요.')
+    if (registration && decisions.settings(project).selfDrive) {
+      // No reliable CLI capability/price data is available. Do not substitute a default.
+      decisions.receive(root.sessionId, 'model-'+registration.sourceId, '작업 모델 설정',
+        {kind:'model',reason:'모델 능력과 예상 비용이 필요합니다.'}, root.modelId)
+      throw new Error('자동 선택에 필요한 모델 능력과 예상 비용을 확인하세요.')
+    }
     const directory = projects.resolveWorkspace(project, '.')
-    const request = { project, rootId, directory, model, prompt: root.prompt, planned,
+    const request = { project, rootId, directory, model, prompt: registration?.prompt ?? root.prompt, planned, interruption,
       automatic: decisions.settings(project).selfDrive }
     validate(request)
     const sessionId = root.sessionId
@@ -153,7 +166,7 @@ export function createCodingService(
     const previous = tails.get(project) ?? Promise.resolve()
     const job = previous.then(async () => {
       validate(request)
-      const tasks = planned ? await propose(request, sessionId) : [{ id:randomUUID(), prompt:root.prompt, dependsOn:[] }]
+      const tasks = planned ? await propose(request, sessionId) : [{ id:randomUUID(), prompt:request.prompt, dependsOn:[] }]
       for (const task of tasks) pending.set(task.id, { ...request, prompt:task.prompt })
       try {
         const states = await queue.enqueue({ project, sessionId, messageId:rootId, tasks })
@@ -175,6 +188,44 @@ export function createCodingService(
     }
   }
 
+  const waiting = new Map<string,Map<string,Registration>>()
+  const current = new Map<string,{id:string,controller:AbortController}>()
+  function dispatch(project:string, task:Registration) {
+    if(shutdown.aborted)return
+    const pendingTasks=waiting.get(project) ?? new Map<string,Registration>()
+    waiting.set(project,pendingTasks)
+    pendingTasks.set(task.id,task)
+    const executing=current.get(project)
+    if(executing) {
+      if(executing.id===task.id) executing.controller.abort()
+      return
+    }
+    const job=pump(project,pendingTasks)
+    jobs.add(job)
+    void job.catch(()=>console.error('등록 작업 상태를 저장하지 못했습니다.')).finally(()=>jobs.delete(job))
+  }
+
+  async function pump(project:string, tasks:Map<string,Registration>) {
+    try {
+      for(const task of tasks.values()) {
+        if(shutdown.aborted)break
+        tasks.delete(task.id)
+        const controller=new AbortController()
+        current.set(project,{id:task.id,controller})
+        if(!runs.updateTask(project,task,'running'))continue
+        try {
+          await edit(project,task.id,false,task,AbortSignal.any([shutdown,controller.signal]))
+          runs.updateTask(project,task,'review')
+        } catch(error) {
+          runs.updateTask(project,task,'held',error instanceof Error ? error.message : '편집을 보류했습니다.')
+        }
+      }
+    } finally {
+      current.delete(project)
+      waiting.delete(project)
+    }
+  }
+
   const jobs = new Set<Promise<void>>()
   async function submit(project: string, rootId: string, planned: boolean) {
     shutdown.throwIfAborted()
@@ -183,6 +234,7 @@ export function createCodingService(
     try { await job } finally { jobs.delete(job) }
   }
   return {
+    dispatch,
     pendingReports: queue.pendingReports,
     markProcessed: queue.markProcessed,
     request: (project: string, rootId: string) => submit(project, rootId, false),

@@ -86,6 +86,7 @@ else {
     }, true)
     const shutdown = new AbortController()
     const edit = createCodingService(runs, projects, providers.list, budget, metrics, decisions, shutdown.signal, providers.run)
+    runs.connectTasks(edit.dispatch)
     let drained = false
     app.on('before-quit', event => {
       if (drained) return
