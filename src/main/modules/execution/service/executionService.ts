@@ -7,7 +7,7 @@ import type { createMetrics } from '../../metrics/service/metricsService'
 import type { DecisionRequest, DecisionResult } from '../../decision/dto/decision'
 import { randomUUID } from 'node:crypto'
 import { createDecisionService, type DecisionStore } from '../../decision/service/decisionService'
-import type { ModelSelection } from '../dto/run'
+import type { ModelSelection, ResumeCheck } from '../dto/run'
 import type { createAgents } from '../../agent/service/agentService'
 import type { createSessions } from '../../conversation/service/conversationService'
 import type { Agent, Effort, Provider, Run, Step } from '../../../../shared'
@@ -55,8 +55,7 @@ export function createRuns(
 
   function stop(run: Run, reason: string, failed = false) {
     if (reason === '앱 종료로 중단' || reason === '이전 세션 종료로 중단') {
-      run.resumeState = run.conversationProvider && !run.messageId && run.steps[1]?.startedAt === null
-        ? 'ready' : 'review'
+      run.resumeState = checkpoint(run)
     }
     stopRun(run, reason, failed)
     paused.delete(run.id)
@@ -172,6 +171,7 @@ export function createRuns(
           repo.save(run)
         }
 
+        if (model) run.response = response
         completeStep(run, item)
         if (run.status === 'completed') pending.delete(run.id)
         save(run)
@@ -252,13 +252,56 @@ export function createRuns(
     return { decisionId, runId }
   }
 
-  function resume(id: string, sessionId: string, project: string) {
+  function checkpoint(run: Run): ResumeCheck['state'] {
+    const [prepare, call, store] = run.steps
+    if (!run.conversationProvider || run.messageId || run.steps.length !== 3 ||
+        prepare.name !== '준비' || call.name !== '모델 호출' || store.name !== '응답 저장' ||
+        store.status === 'completed' || call.dependsOn[0] !== prepare.id || store.dependsOn[0] !== call.id)
+      return 'review'
+    if (call.status === 'completed' && prepare.status === 'completed' && typeof call.startedAt === 'number' &&
+        typeof call.endedAt === 'number' && Number.isSafeInteger(call.startedAt) &&
+        Number.isSafeInteger(call.endedAt) && call.startedAt >= 0 && call.endedAt >= call.startedAt &&
+        run.response.trim().length > 0) return 'finish'
+    if (call.startedAt === null && ['queued','cancelled'].includes(call.status) &&
+        store.startedAt === null && !run.response && !run.provider) return 'ready'
+    return 'review'
+  }
+
+  function interrupted(id: string, sessionId: string, project: string) {
     if (closed) throw new Error('실행 큐가 종료되었습니다.')
     validateSelectionSession(sessionId, project)
     const run = list(sessionId, project).find(item => item.id === id)
-    if (!run || run.status !== 'cancelled' || run.messageId || run.resumeState !== 'ready' ||
-        !run.conversationProvider || run.steps[1]?.startedAt !== null)
-      throw new Error('재개할 수 없는 실행입니다.')
+    if (!run?.resumeState || run.status !== 'cancelled') throw new Error('재개할 수 없는 실행입니다.')
+    return run
+  }
+
+  async function inspectResume(id: string, sessionId: string, project: string): Promise<ResumeCheck> {
+    const run = interrupted(id, sessionId, project)
+    const review = await localTasks.review(project, id)
+    const last = run.steps.filter(step => Number.isFinite(step.startedAt)).at(-1)
+    const state = checkpoint(run)
+    return {
+      state: review || state !== run.resumeState ? 'review' : state,
+      lastStep: last ? last.name + (last.status === 'completed' ? ' 완료' : ' 중단 · 완료 여부 미확인') : '호출 전 대기',
+      files: review?.changes.map(change => change.path) ?? [],
+      conflicts: review?.conflicts.length ?? 0
+    }
+  }
+
+  function resume(id: string, sessionId: string, project: string) {
+    const run = interrupted(id, sessionId, project)
+    const state = checkpoint(run)
+    if (state === 'review' || run.resumeState !== state || reviews?.repository.all().some(row => row.runId === id))
+      throw new Error('재개할 수 없는 실행입니다. 이력과 격리 변경을 확인하세요.')
+    if (state === 'finish') {
+      const store = run.steps[2]
+      startStep(run, store)
+      completeStep(run, store)
+      delete run.resumeState
+      repo.claimInterrupted(run, state)
+      changed()
+      return
+    }
     const model = currentModel(run.modelId, run.conversationProvider)
     const selected = agents.resolve(project, { role:run.role!, effort:run.effort!, modelId:run.modelId }, run.modelId)
     if (selected.modelName !== run.modelName || model.mode !== 'cli') throw new Error('CLI 모델을 다시 선택하세요.')
@@ -271,7 +314,7 @@ export function createRuns(
     }
     delete run.resumeState
     run.status = 'queued'
-    repo.claimInterrupted(run)
+    repo.claimInterrupted(run, state)
     pending.set(id, run)
     queueMicrotask(() => drain(project))
     changed()
@@ -392,5 +435,5 @@ export function createRuns(
     }, parallelism ?? limit)
   }
 
-  return { resume, coordinate, limit, setLimit, finishReview: localTasks.finish, reviewChanges: localTasks.review, list, resumeBudget, recordSelection, listSelections, start, startAi, resumeAi, cancel, close, ensureIdle }
+  return { inspectResume, resume, coordinate, limit, setLimit, finishReview: localTasks.finish, reviewChanges: localTasks.review, list, resumeBudget, recordSelection, listSelections, start, startAi, resumeAi, cancel, close, ensureIdle }
 }

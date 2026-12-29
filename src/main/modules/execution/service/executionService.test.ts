@@ -775,3 +775,32 @@ it('preserves an interrupted request while the CLI or active budget blocks resum
   expect(run).not.toHaveBeenCalled()
   restored.close()
 })
+
+it('finishes only the saved answer and holds ambiguous calls without replay', async () => {
+  const {queue,run} = setup()
+  const id = queue.start('a','answered')
+  const unknown = queue.start('a','ambiguous')
+  const missing = queue.start('a','missing times')
+  const reversed = queue.start('a','reversed times')
+  queue.close()
+  const repo = createExecutionRepository(db)
+  for (const row of repo.list()) {
+    row.status = 'running'
+    row.steps[0].status = 'completed'
+    Object.assign(row.steps[1], { startedAt:1, endedAt:2, status:'completed' })
+    if (row.id !== unknown) row.response = 'saved'
+    if (row.id === missing) Object.assign(row.steps[1],{startedAt:undefined,endedAt:undefined})
+    if (row.id === reversed) row.steps[1].endedAt = 0
+    repo.save(row)
+  }
+  const restored = createRuns(repo,{run,list},vi.fn(),sessions,agents)
+  expect((await restored.inspectResume(id,'home','A')).state).toBe('finish')
+  expect((await restored.inspectResume(unknown,'home','A')).state).toBe('review')
+  await expect(restored.inspectResume(id,'foreign','B')).rejects.toThrow()
+  for (const held of [unknown,missing,reversed]) expect(()=>restored.resume(held,'home','A')).toThrow()
+  restored.resume(id,'home','A')
+  expect(()=>restored.resume(id,'home','A')).toThrow()
+  expect(restored.list().find(r=>r.id===id)).toMatchObject({status:'completed',response:'saved'})
+  expect(run).not.toHaveBeenCalled()
+  restored.close()
+})
