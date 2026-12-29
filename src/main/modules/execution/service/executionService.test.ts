@@ -524,6 +524,7 @@ it('restores ordered selection snapshots without creating runs or granting histo
   expect(repo.allowsHistory('one', 'openai')).toBe(false)
 })
 
+vi.mock('../../../infrastructure/llm/coding', () => ({ readOnlySandbox: async (file: string) => ({ file, args: [], cwd: '/', env: {} }) }))
 const execFile = vi.hoisted(() => vi.fn())
 vi.mock('node:child_process', () => ({ execFile }))
 it('rejects a retired model before queueing and preserves unknown CLI usage', async ({ onTestFinished }) => {

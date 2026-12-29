@@ -1,8 +1,12 @@
+import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { existsSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { execFileSync } from 'node:child_process'
 import { createWorktree } from '../src/main/infrastructure/git/worktrees.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { _electron as electron } from 'playwright-core'
-import { mkdtemp, readFile, realpath, writeFile, rm } from 'node:fs/promises'
+import { appendFile, mkdtemp, readFile, realpath, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -10,12 +14,13 @@ import assert from 'node:assert/strict'
 
 const dir = await realpath(await mkdtemp(join(tmpdir(), 'moon-smoke-')))
 const errors = []
-let app
+let app, server
+const sockets = new Set()
 async function open(userData = dir) {
   app = await electron.launch({
     executablePath: process.env.MOON_EXECUTABLE || undefined,
     args: [...(process.env.MOON_EXECUTABLE ? [] : ['.']), '--user-data-dir=' + userData],
-    env: { ...process.env, PATH: dir + ':/usr/bin:/bin', ELECTRON_RENDERER_URL: '' }
+    env: { ...process.env, OPENAI_API_KEY: 'sentinel', GEMINI_API_KEY: 'sentinel', ANTHROPIC_API_KEY: 'sentinel', PATH: dir + ':/usr/bin:/bin', ELECTRON_RENDERER_URL: '' }
   })
   const page = await app.firstWindow()
   await app.evaluate(() => {
@@ -29,26 +34,51 @@ async function open(userData = dir) {
 try {
   // Keep the first call running until the UI has shown two distinct timer readings.
   const calls = command => readFile(join(dir, command + '.calls'), 'utf8')
-  for (const command of ['codex', 'claude', 'gemini']) await writeFile(join(dir, command), `#!/bin/bash
-echo "$*" >> "$0.calls"
-if [ "$*" = "--version" ]; then echo mock-version; exit 0; fi
-cat > "$0.stdin"
-if [ -f "$0.hold" ]; then
-  for i in {1..100}; do
-    [ -f "$0.hold" ] || break
-    sleep 0.1
-  done
-else
-  sleep 0.6
-fi
-case "$0" in
-  */claude) printf 'Claude mock' ;;
-  */codex) case "$*" in
-    *gpt-5.4*) echo second-response ;;
-    *) echo mock-response ;;
-  esac ;;
-  *) echo mock-response ;;
-esac
+  const token = randomUUID()
+  const commands = ['codex', 'claude', 'gemini']
+  // Only the test runner touches the recording files, even during a held call.
+  server = createServer({ allowHalfOpen: true }, socket => {
+    sockets.add(socket)
+    socket.once('close', () => sockets.delete(socket))
+    socket.on('error', () => socket.destroy())
+    socket.setTimeout(15000, () => socket.destroy())
+    let packet = ''
+    socket.setEncoding('utf8')
+    socket.on('data', function receive(chunk) {
+      packet += chunk
+      const fields = packet.split('\0')
+      if (fields.length < 5) return
+      socket.off('data', receive)
+      const [secret, command, args, input] = fields
+      if (secret !== token || !commands.includes(command)) return socket.destroy()
+      async function respond() {
+        const base = join(dir, command)
+        await appendFile(base + '.calls', args + '\n')
+        if (args === '--version') return socket.end('mock-version\n')
+        await writeFile(base + '.stdin', input)
+        if (existsSync(base + '.hold')) {
+          for (let i = 0; i < 100 && !socket.destroyed && existsSync(base + '.hold'); i++) await delay(100)
+        } else await delay(600)
+        socket.end(command === 'claude' ? 'Claude mock' :
+          command === 'codex' && args.includes('gpt-5.4') ? 'second-response\n' : 'mock-response\n')
+      }
+      respond().catch(error => {
+        errors.push(error.message)
+        socket.destroy()
+      })
+    })
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  for (const command of commands) await writeFile(join(dir, command), `#!/bin/bash
+test -z "$OPENAI_API_KEY$ANTHROPIC_API_KEY$GEMINI_API_KEY" || exit 11
+if [ "$*" = "--version" ]; then test "$HOME" = /private/var/empty || exit 12; fi
+if echo forbidden > "$0.forbidden"; then exit 13; fi
+{
+  printf '%s\\0' '${token}' '${command}' "$*"
+  if [ "$*" != "--version" ]; then /bin/cat; fi
+  printf '\\0'
+} | /usr/bin/nc -n 127.0.0.1 ${server.address().port}
 `, { mode: 0o700 })
   const page = await open()
   const readLimit = view => view.evaluate(() => window.moon.orchestration.limit())
@@ -163,6 +193,9 @@ esac
   assert.deepEqual(await page.evaluate(() => window.moon.agentDefaults()), {대화:model.id})
   await page.getByLabel('실행 모델',{exact:true}).selectOption(model.id)
   assert.equal(next.mode,'cli')
+  assert.ok(!('hasKey' in next || 'apiKey' in next || 'secret' in next))
+  await assert.rejects(page.evaluate(m => window.moon.saveModel({...m,mode:'api'}),next))
+  await assert.rejects(page.evaluate(m => window.moon.saveModel({...m,apiKey:'test-only-key'}),next))
   await page.getByText('에이전트 설정',{exact:true}).click()
   await dialog.getByLabel('역할 이름').fill('검수')
   await dialog.getByLabel('역할 모델').selectOption(next.id)
@@ -1078,18 +1111,45 @@ esac
     provider: 'openai', mode: 'cli', model: 'budget-test', temperature: 0.5, maxTokens: 200
   }))
   await app.close()
+  const legacyId = '00000000-0000-4000-8000-000000000053'
+  const legacyRow = db => db.prepare('SELECT * FROM models WHERE id=?').get(legacyId)
+  let beforeLegacy
   const fixtureDb = new DatabaseSync(join(budgetDir, 'moon.sqlite'))
   try {
+    fixtureDb.prepare(`INSERT INTO models (id,provider,mode,model,temperature,maxTokens,secret)
+      VALUES (?,'openai','api','legacy',0.7,200,X'00FF53')`).run(legacyId)
+    fixtureDb.prepare("INSERT INTO agent_defaults VALUES ('대화',?)").run(legacyId)
+    beforeLegacy = legacyRow(fixtureDb)
     fixtureDb.prepare('INSERT INTO call_usage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run('budget-call', '내 프로젝트', 'budget-original', cli.id, 'openai', Date.now(), 10, 'cli', null, null)
   } finally { fixtureDb.close() }
   const beforeLegacyCalls = await calls('codex')
   const budgetPage = await open(budgetDir)
+  await budgetPage.getByRole('alert').filter({hasText:/CLI 모델로 다시 선택/}).waitFor()
+  await budgetPage.getByLabel('요청',{exact:true}).fill('구형 기본값')
+  assert.ok(await budgetPage.getByLabel('보내기').isDisabled())
+  assert.deepEqual(await budgetPage.evaluate(() => window.moon.listModels()), [cli])
+  await assert.rejects(budgetPage.evaluate(() => window.moon.startRun('', '구형 기본값')), /다시 선택/)
+  await assert.rejects(budgetPage.evaluate(id => window.moon.testModel(id),legacyId), /다시 선택/)
+  await assert.rejects(budgetPage.evaluate(id => window.moon.removeModel(id),legacyId), /다시 선택/)
+  await assert.rejects(budgetPage.evaluate(m => window.moon.saveModel(m),{...cli,id:legacyId}), /다시 선택/)
+  assert.equal(await calls('codex'),beforeLegacyCalls)
+  await budgetPage.getByLabel('실행 모델',{exact:true}).selectOption(cli.id)
+  await budgetPage.getByRole('alert').filter({hasText:/CLI 모델로 다시 선택/}).waitFor({state:'hidden'})
   assert.deepEqual(await budgetPage.evaluate(() => window.moon.budget.list()), [daily])
   await budgetPage.evaluate(() => {
     window.budgetAlerts = []
     window.stopBudgetAlerts = window.moon.budget.onAlert(alert => window.budgetAlerts.push(alert))
   })
+  async function waitForBudgetCompletion(id) {
+    for (let n=0;n<120;n++) {
+      const status = await budgetPage.evaluate(async id=>(await window.moon.listRuns()).find(r=>r.id===id)?.status,id)
+      if (status === 'completed') return
+      assert.ok(['queued','running'].includes(status), String(status))
+      await delay(50)
+    }
+    assert.fail('예산 재개 후 완료 대기 시간 초과')
+  }
   let callsBefore = await readFile(join(dir, 'codex.calls'), 'utf8')
   for (const unit of ['tokens', 'subscription']) {
     const limit = { ...daily, unit, amount: 10 }
@@ -1120,10 +1180,11 @@ esac
       assert.equal(await readFile(join(dir,'codex.calls'),'utf8'),callsBefore)
       await budgetPage.evaluate(value => window.moon.budget.save(value), {...otherLimit,enabled:false})
       await budgetPage.evaluate(id=>window.moon.budget.resume(id),paused)
-      await budgetPage.waitForFunction(async id=>(await window.moon.listRuns()).find(r=>r.id===id)?.status==='completed',paused)
+      await waitForBudgetCompletion(paused)
       await assert.rejects(budgetPage.evaluate(id=>window.moon.budget.resume(id),paused))
+      assert.equal((await budgetPage.evaluate(()=>window.moon.listRuns())).find(r=>r.id===paused)?.status,"completed")
       const after = await readFile(join(dir,'codex.calls'),'utf8')
-      assert.equal(after.slice(callsBefore.length).trim().split('\n').length,1)
+      assert.equal(after.slice(callsBefore.length).trim().split("\n").filter(Boolean).length,1)
       callsBefore = after
     } else await budgetPage.evaluate(id => window.moon.cancelRun(id), paused)
     await budgetPage.evaluate(value => window.moon.budget.save(value), { ...limit, enabled: false })
@@ -1146,13 +1207,26 @@ esac
   await tokenLimit.getByRole('button',{name:'저장'}).click()
   await modal.getByText(/한도를 저장했습니다/).waitFor()
   await resume.click()
-  await budgetPage.waitForFunction(async id=>(await window.moon.listRuns()).find(r=>r.id===id)?.status==='completed',held)
+  await waitForBudgetCompletion(held)
   await assert.rejects(budgetPage.evaluate(id=>window.moon.budget.resume(id),held))
-  assert.equal((await readFile(join(dir,'codex.calls'),'utf8')).slice(callsBefore.length).trim().split('\n').length,1)
+  assert.equal((await readFile(join(dir,'codex.calls'),'utf8')).slice(callsBefore.length).trim().split("\n").filter(Boolean).length,1)
   await budgetPage.evaluate(() => window.stopBudgetAlerts())
+  for (const provider of ['openai','anthropic','gemini']) {
+    const probe = await budgetPage.evaluate(provider=>window.moon.saveModel({
+      provider, mode:'cli', model:'mock-probe', temperature:0, maxTokens:50
+    }),provider)
+    assert.match(await budgetPage.evaluate(id=>window.moon.testModel(id),probe.id), /로그인.*확인하지 않았습니다/)
+    assert.equal(await budgetPage.evaluate(id=>window.moon.testModel(id,true),probe.id),'연결 성공')
+  }
+  const legacyDb = new DatabaseSync(join(budgetDir, 'moon.sqlite'),{readOnly:true})
+  try {
+    assert.deepEqual(legacyRow(legacyDb),beforeLegacy)
+  } finally { legacyDb.close() }
   assert.deepEqual(errors, [])
   console.log('Electron smoke passed')
 } finally {
+  server?.close()
+  for (const socket of sockets) socket.destroy()
   await app?.close()
   await rm(dir, { recursive: true, force: true })
 }

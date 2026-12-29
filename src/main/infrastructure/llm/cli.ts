@@ -1,3 +1,4 @@
+import { readOnlySandbox } from './coding'
 import { execFile } from 'node:child_process'
 import type { Effort } from '../../modules/agent/dto/agent'
 import type { Model } from '../../modules/model/dto/model'
@@ -5,7 +6,7 @@ import type { Model } from '../../modules/model/dto/model'
 export class CLIConnectionError extends Error {}
 
 // CLIs use their own login and generation defaults. Never pass stored API keys or prompts in argv.
-export function cli({ provider, model }: Model, prompt: string, signal: AbortSignal, effort: Effort): Promise<string> {
+export async function cli({ provider, model }: Model, prompt: string, signal: AbortSignal, effort: Effort): Promise<string> {
   const explicitEffort = effort !== 'default'
   const commands = {
     openai: ['codex', 'exec', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only', '-m', model,
@@ -15,8 +16,10 @@ export function cli({ provider, model }: Model, prompt: string, signal: AbortSig
     gemini: ['gemini', '--approval-mode', 'plan', '-m', model, '-p', 'Answer the request supplied on stdin.']
   }
   const [command, ...args] = commands[provider]
+  const launch = await prepare(command!, false)
+  signal.throwIfAborted()
   return new Promise((resolve, reject) => {
-    const child = execFile(command!, args, { signal, encoding: 'utf8', maxBuffer: 4_194_304 },
+    const child = execFile(launch.file, [...launch.args, ...args], { cwd: launch.cwd, env: launch.env, signal, encoding: 'utf8', maxBuffer: 4_194_304 },
       (error, stdout) => {
         if (!error) return resolve(stdout)
         reject(new CLIConnectionError(error.code === 'ENOENT'
@@ -31,8 +34,10 @@ export function cli({ provider, model }: Model, prompt: string, signal: AbortSig
 export async function checkCli({ provider }: Model, signal: AbortSignal): Promise<string> {
   signal.throwIfAborted()
   const command = { openai: 'codex', anthropic: 'claude', gemini: 'gemini' }[provider]
+  const launch = await prepare(command, true)
+  signal.throwIfAborted()
   return new Promise((resolve, reject) => {
-    const child = execFile(command, ['--version'], { signal, maxBuffer: 65_536 }, error => {
+    const child = execFile(launch.file, [...launch.args, '--version'], { cwd: launch.cwd, env: launch.env, signal, maxBuffer: 65_536 }, error => {
       if (!error) return resolve(command + ' CLI 버전 명령을 실행했습니다. 로그인 상태와 모델 사용 가능 여부는 확인하지 않았습니다.')
       reject(new CLIConnectionError(error.code === 'ENOENT'
         ? command + ' CLI 실행 파일을 찾을 수 없습니다.'
@@ -40,4 +45,14 @@ export async function checkCli({ provider }: Model, signal: AbortSignal): Promis
     })
     child.stdin?.end()
   })
+}
+
+async function prepare(command: string, versionOnly: boolean) {
+  try {
+    return await readOnlySandbox(command, versionOnly)
+  } catch (error) {
+    throw new CLIConnectionError((error as NodeJS.ErrnoException).code === 'ENOENT'
+      ? command + ' CLI 실행 파일을 찾을 수 없습니다.'
+      : command + ' CLI 읽기 전용 환경을 준비할 수 없습니다.')
+  }
 }
