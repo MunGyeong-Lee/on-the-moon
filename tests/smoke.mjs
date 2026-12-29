@@ -176,6 +176,29 @@ echo mock-response
   const originalRuns = await page.evaluate(() => window.moon.listRuns())
   assert.equal(originalRuns.length, 2)
   await app.close()
+  function readUsage() {
+    const storage = new DatabaseSync(join(dir, 'moon.sqlite'), { readOnly: true })
+    try {
+      return storage.prepare('SELECT * FROM call_usage ORDER BY call_id').all()
+    } finally { storage.close() }
+  }
+  const usageBeforeRestart = readUsage()
+  assert.equal(usageBeforeRestart.length, 2)
+  assert.equal(new Set(usageBeforeRestart.map(row => row.call_id)).size, 2)
+  for (const original of originalRuns) {
+    const row = usageBeforeRestart.find(entry => entry.run_id === original.id)
+    assert.ok(row)
+    assert.equal(row.call_id, original.steps[1].id)
+    assert.equal(row.project, original.project)
+    assert.equal(row.model_id, original.modelId)
+    assert.equal(row.provider, original.provider)
+    assert.equal(row.mode, original.id === id ? 'cli' : 'api')
+    assert.equal(row.tokens, row.mode === 'cli' ? null : 0)
+    assert.equal(row.estimated_cost_usd, null)
+    assert.equal(row.subscription_units, null)
+    assert.ok(!JSON.stringify(row).includes('test-only-key'))
+    assert.ok(!JSON.stringify(row).includes(original.prompt))
+  }
   const db = new DatabaseSync(join(dir,'moon.sqlite'),{readOnly:true})
   try {
     const messages = db.prepare('SELECT * FROM messages').all()
@@ -204,6 +227,7 @@ echo mock-response
     fixture.prepare("UPDATE runs SET snapshot=json_set(snapshot,'$.contextPercent',35,'$.estimatedCostUsd',0) WHERE id<>?").run(id)
   } finally { fixture.close() }
   let again = await open()
+  assert.deepEqual(readUsage(), usageBeforeRestart)
   for (const original of originalRuns) {
     const article = again.locator('main article').filter({
       has: again.getByText(original.prompt, {exact:true})
