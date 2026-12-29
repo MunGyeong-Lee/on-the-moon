@@ -5,9 +5,9 @@ import { createProviders } from './modelService'
 import { createModelRepository } from '../repository/modelRepository'
 import type { ModelInput } from '../dto/model'
 
-const mocks = vi.hoisted(() => ({ execFile: vi.fn() }))
-vi.mock('node:child_process', () => ({ execFile: mocks.execFile }))
+const mocks = vi.hoisted(() => ({ executeCli: vi.fn() }))
 vi.mock('../../../infrastructure/llm/coding', () => ({
+  executeCli: mocks.executeCli,
   readOnlySandbox: async (command: string) => ({ file: command, args: [], cwd: '/', env: {} })
 }))
 let db: DatabaseSync
@@ -41,8 +41,8 @@ it('blocks legacy rows without touching ciphertext or unrelated CLI models', asy
   await expect(service.test(id)).rejects.toThrow(/CLI 모델을 다시 선택/)
   await expect(service.test(id, true)).rejects.toThrow(/CLI 모델을 다시 선택/)
   await expect(service.run(id, 'prompt', new AbortController().signal)).rejects.toThrow(/CLI 모델을 다시 선택/)
-  expect(mocks.execFile).not.toHaveBeenCalled()
-  mocks.execFile.mockImplementationOnce((_cmd, _args, _options, callback) => {
+  expect(mocks.executeCli).not.toHaveBeenCalled()
+  mocks.executeCli.mockImplementationOnce((_cmd, _args, _options, callback) => {
     callback(null, 'ok')
     return {}
   })
@@ -96,24 +96,24 @@ it.each(['cli'] as const)('rejects negative token limits before saving or dispat
   await expect(service.test(saved.id)).rejects.toThrow(/생성 설정/)
   await expect(service.run(saved.id, 'prompt', new AbortController().signal)).rejects.toThrow(/생성 설정/)
   expect(request).not.toHaveBeenCalled()
-  expect(mocks.execFile).not.toHaveBeenCalled()
+  expect(mocks.executeCli).not.toHaveBeenCalled()
 })
 
 it.each([['openai', 'codex'], ['anthropic', 'claude'], ['gemini', 'gemini']] as const)('tests %s CLI via stdin', async (provider, name) => {
   const { id } = providers.save({ ...input, provider, mode: 'cli' })
   const end = vi.fn()
-  mocks.execFile.mockImplementation((_cmd, _args, _options, callback) => {
+  mocks.executeCli.mockImplementation((_cmd, _args, _options, callback) => {
     callback(null, 'ok')
     return { stdin: { on: vi.fn(), end } }
   })
   expect(await providers.test(id, true)).toBe('연결 성공')
-  const [command, args] = mocks.execFile.mock.lastCall!
+  const [command, args] = mocks.executeCli.mock.lastCall!
   expect(command).toBe(name)
   expect(args).toContain(input.model)
   expect(args.join(' ')).not.toMatch(/private-key|Reply with OK/)
   expect(end).toHaveBeenCalledWith('Reply with OK.')
   for (const code of ['ENOENT', 1]) {
-    mocks.execFile.mockImplementationOnce((_cmd, _args, _options, callback) => {
+    mocks.executeCli.mockImplementationOnce((_cmd, _args, _options, callback) => {
       callback(Object.assign(new Error('private-key'), { code }), '', 'private-key')
       return {}
     })
@@ -121,7 +121,7 @@ it.each([['openai', 'codex'], ['anthropic', 'claude'], ['gemini', 'gemini']] as 
       ? name + ' CLI 실행 파일을 찾을 수 없습니다.'
       : name + ' CLI 실행에 실패했습니다. 로그인 상태와 모델 이름을 확인하세요.')
   }
-  mocks.execFile.mockImplementationOnce(() => { throw new Error('private-key') })
+  mocks.executeCli.mockImplementationOnce(() => { throw new Error('private-key') })
   await expect(providers.test(id, true)).rejects.toThrow(/^CLI 설치/)
 })
 
@@ -130,13 +130,13 @@ it.each([
   ['anthropic', 'claude-sonnet-4-6', ['--effort', 'medium']]
 ] as const)('passes %s CLI effort without prompts or generation settings', async (provider, model, flags) => {
   const { id } = providers.save({ ...input, provider, model, mode: 'cli' })
-  mocks.execFile.mockImplementation((_cmd, _args, _options, callback) => {
+  mocks.executeCli.mockImplementation((_cmd, _args, _options, callback) => {
     callback(null, 'ok')
     return {}
   })
   for (const effort of ['default', 'medium'] as const) {
     await providers.run(id, 'private-prompt', new AbortController().signal, effort)
-    const args = mocks.execFile.mock.lastCall![1]
+    const args = mocks.executeCli.mock.lastCall![1]
     expect(args.includes(flags[0])).toBe(effort !== 'default')
     if (effort !== 'default') expect(args.slice(args.indexOf(flags[0]), args.indexOf(flags[0]) + 2)).toEqual(flags)
     expect(args.join(' ')).not.toMatch(/private|321|0\.3/)
@@ -164,7 +164,7 @@ it.each([
   const target = { ...input, provider, model, mode: 'cli' as const }
   expect(supportedEfforts(target)).toEqual(levels)
   const { id } = providers.save(target)
-  mocks.execFile.mockImplementation((_cmd, _args, _options, callback) => {
+  mocks.executeCli.mockImplementation((_cmd, _args, _options, callback) => {
     callback(null, 'ok')
     return {}
   })
@@ -175,12 +175,12 @@ it.each([
       continue
     }
     await call
-    const args = mocks.execFile.mock.lastCall![1]
+    const args = mocks.executeCli.mock.lastCall![1]
     if (effort === 'default') expect(args.join(' ')).not.toMatch(/effort/)
     else if (provider === 'openai') expect(args).toContain('model_reasoning_effort="' + effort + '"')
     else expect(args.slice(-2)).toEqual(['--effort', effort])
   }
-  expect(mocks.execFile).toHaveBeenCalledTimes(levels.length)
+  expect(mocks.executeCli).toHaveBeenCalledTimes(levels.length)
 })
 
 it('migrates existing models and preserves custom deadlines across reopening and legacy edits', () => {
@@ -204,7 +204,7 @@ it.each(['cli'] as const)('aborts %s checks and generation at the configured dea
       const { id } = providers.save({ ...input, mode, timeoutSeconds })
       for (const generate of [false, true]) {
         let signal!: AbortSignal
-        mocks.execFile.mockImplementationOnce((_cmd, _args, options, callback) => {
+        mocks.executeCli.mockImplementationOnce((_cmd, _args, options, callback) => {
           signal = options.signal
           signal.addEventListener('abort', () => callback(new Error()))
           return {}
@@ -224,13 +224,13 @@ it.each(['cli'] as const)('aborts %s checks and generation at the configured dea
 
 it('checks only the CLI version by default and skips cancelled requests', async () => {
   const { id } = providers.save(input)
-  mocks.execFile.mockImplementationOnce((_cmd, _args, _options, callback) => {
+  mocks.executeCli.mockImplementationOnce((_cmd, _args, _options, callback) => {
     callback(null, 'version')
     return {}
   })
   await providers.test(id)
-  expect(mocks.execFile.mock.lastCall![1]).toEqual(['--version'])
+  expect(mocks.executeCli.mock.lastCall![1]).toEqual(['--version'])
   await expect(providers.run(id, 'prompt', AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' })
-  expect(mocks.execFile).toHaveBeenCalledTimes(1)
+  expect(mocks.executeCli).toHaveBeenCalledTimes(1)
   expect(request).not.toHaveBeenCalled()
 })

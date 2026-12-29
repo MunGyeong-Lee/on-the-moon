@@ -269,10 +269,14 @@ export function createRuns(
   const children = new Map<string, Run>()
   function close() {
     closed = true
-    for (const child of children.values()) stop(child, '앱 종료로 중단')
-    children.clear()
     for (const controller of active.values()) controller.abort()
-    for (const run of pending.values()) stop(run, '앱 종료로 중단')
+    let failed = false
+    for (const run of [...children.values(), ...pending.values()]) {
+      try { stop(run, '앱 종료로 중단') }
+      catch { failed = true }
+    }
+    children.clear()
+    if (failed) throw new Error('일부 실행의 중단 상태를 저장하지 못했습니다.')
   }
 
   function ensureIdle(id: string) {
