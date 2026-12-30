@@ -2,8 +2,20 @@ import type { Handle } from '../../../common/ipc'
 import type { DashboardPeriod, DashboardResult } from '../dto/dashboard'
 import type { createMetrics } from '../service/metricsService'
 
-export function registerMetricsController(handle: Handle, metrics: Pick<ReturnType<typeof createMetrics>, 'dashboard'|'trend'>) {
-  handle('metrics:dashboard', (...args: unknown[]): DashboardResult => {
+export function registerMetricsController(handle: Handle, metrics: Pick<ReturnType<typeof createMetrics>, 'dashboard'|'loadTrend'|'address'|'configure'>,
+  confirm: (project:string,url:string)=>Promise<boolean>) {
+  function projectName(value:unknown) {
+    if (typeof value !== 'string' || !value.trim() || value.trim()!==value || /[\x00-\x1f]/.test(value))
+      throw new Error('프로젝트를 확인하세요.')
+    return value
+  }
+  handle('metrics:address', (project:unknown)=>metrics.address(projectName(project)))
+  handle('metrics:configure', (value:unknown,address:unknown)=>{
+    const project = projectName(value)
+    if (address!==null && typeof address!=='string') throw new Error('주소를 확인하세요.')
+    return metrics.configure(project,address,url=>confirm(project,url))
+  })
+  handle('metrics:dashboard', async (...args: unknown[]): Promise<DashboardResult> => {
     const period = args[0] as Partial<DashboardPeriod> | null
     if (args.length !== 1 || !period || typeof period !== 'object' || Array.isArray(period) ||
         Object.keys(period).some(key => !['project','from','to'].includes(key)) ||
@@ -15,7 +27,7 @@ export function registerMetricsController(handle: Handle, metrics: Pick<ReturnTy
     const query = { project, from, to }
     const dashboard = metrics.dashboard(query)
     let trend: DashboardResult['trend'] = null
-    try { trend = metrics.trend(query) } catch { /* SQLite totals remain available. */ }
+    try { trend = await metrics.loadTrend(query) } catch { /* SQLite totals remain available. */ }
     return { ...dashboard, trend }
   })
 }
