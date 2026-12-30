@@ -17,6 +17,17 @@ export function createMetricsRepository(db: DatabaseSync) {
     kind TEXT CHECK(kind IN ('original','child','review','retry','compression')),
     response_ms INTEGER CHECK(response_ms >= 0), outcome TEXT CHECK(outcome IN ('success','failure'))
   ) STRICT`)
+  db.exec(`CREATE TABLE IF NOT EXISTS call_tokens (
+    call_id TEXT PRIMARY KEY REFERENCES call_usage(call_id) ON DELETE CASCADE,
+    input INTEGER NOT NULL, output INTEGER NOT NULL, cached INTEGER, cache_write INTEGER, reasoning INTEGER
+  ) STRICT`)
+  const writeTokens = db.prepare('INSERT INTO call_tokens VALUES (?,?,?,?,?,?)')
+  const split = 't.input,t.output,t.cached,t.cache_write,t.reasoning'
+  function decode({input,output,cached,cache_write,reasoning,...usage}: Record<string,unknown>) {
+    if (input === null) return usage
+    return { ...usage, breakdown: {input,output, ...(cached === null ? {} : {cached}),
+      ...(cache_write === null ? {} : {cacheWrite:cache_write}), ...(reasoning === null ? {} : {reasoning})} }
+  }
   initializeArchives(db)
   // Missing acknowledgements survive interruption between SQLite insert and delivery.
   db.exec(`CREATE TABLE IF NOT EXISTS trend_receipts (
@@ -37,13 +48,13 @@ export function createMetricsRepository(db: DatabaseSync) {
   const read = db.prepare(`SELECT call_id AS callId,
     coalesce(char(1) || archive_id, project) AS project, run_id AS runId, model_id AS modelId,
     provider, created_at AS createdAt, tokens, mode, estimated_cost_usd AS estimatedCostUsd,
-    subscription_units AS subscriptionUnits FROM call_usage LEFT JOIN metric_archives USING(call_id) ORDER BY created_at, call_id`)
+    subscription_units AS subscriptionUnits, ${split} FROM call_usage LEFT JOIN metric_archives USING(call_id) LEFT JOIN call_tokens t USING(call_id) ORDER BY created_at, call_id`)
 
   const period = db.prepare(`SELECT u.call_id AS callId, u.project, u.run_id AS runId,
     u.model_id AS modelId, u.provider, u.created_at AS createdAt, u.tokens, u.mode,
     u.estimated_cost_usd AS estimatedCostUsd, u.subscription_units AS subscriptionUnits,
-    d.request_id AS requestId, d.kind, d.response_ms AS responseMs, d.outcome
-    FROM call_usage u LEFT JOIN call_details d ON d.call_id=u.call_id AND d.project=u.project
+    d.request_id AS requestId, d.kind, d.response_ms AS responseMs, d.outcome, ${split}
+    FROM call_usage u LEFT JOIN call_tokens t ON t.call_id=u.call_id LEFT JOIN call_details d ON d.call_id=u.call_id AND d.project=u.project
     LEFT JOIN metric_archives a ON a.call_id=u.call_id
     WHERE ((? IS NULL AND a.archive_id IS NULL AND u.project=?) OR a.archive_id=?)
       AND u.created_at>=? AND u.created_at<? ORDER BY u.created_at,u.call_id`)
@@ -86,7 +97,7 @@ export function createMetricsRepository(db: DatabaseSync) {
         .map(row => ({id:String(row.id), name:String(row.name), legacy:row.legacy === 1}))
     },
     period({project, from, to, archiveId}: DashboardPeriod & {archiveId?:string}) {
-      return period.all(archiveId ?? null, project, archiveId ?? null, from, to) as CallDetail[]
+      return period.all(archiveId ?? null, project, archiveId ?? null, from, to).map(decode) as CallDetail[]
     },
     insert(usage: Usage, detail?: Pick<CallDetail,'kind'|'outcome'|'responseMs'> & {requestId:string}) {
       db.exec('SAVEPOINT usage_detail')
@@ -94,6 +105,14 @@ export function createMetricsRepository(db: DatabaseSync) {
         const added = insert.run(usage.callId, usage.project, usage.runId, usage.modelId, usage.provider,
           usage.createdAt, usage.tokens, usage.mode, usage.estimatedCostUsd ?? null,
           usage.subscriptionUnits ?? null).changes === 1
+        if (added && usage.breakdown) {
+          const {input,output,cached,cacheWrite,reasoning} = usage.breakdown
+          if (input + output !== usage.tokens || [input,output,cached,cacheWrite,reasoning].some(
+            n => n !== undefined && (!Number.isSafeInteger(n) || n < 0)) ||
+            (cached ?? 0) + (cacheWrite ?? 0) > input || (reasoning ?? 0) > output)
+            throw new Error('Invalid token breakdown')
+          writeTokens.run(usage.callId,input,output,cached ?? null,cacheWrite ?? null,reasoning ?? null)
+        }
         if (added && detail && attach.run(detail.requestId, detail.kind, detail.responseMs, detail.outcome,
           usage.callId, usage.project).changes !== 1) throw new Error('호출 귀속 실패')
         db.exec('RELEASE usage_detail')
@@ -104,7 +123,7 @@ export function createMetricsRepository(db: DatabaseSync) {
       }
     },
     list(): Usage[] {
-      return read.all() as Usage[]
+      return read.all().map(decode) as Usage[]
     }
   }
 }

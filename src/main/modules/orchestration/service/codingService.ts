@@ -1,3 +1,4 @@
+import type { TokenBreakdown } from '../../metrics/dto/usage'
 import { ExecutionBlocked } from '../../execution/service/executionGuard'
 import { setTimeout as delay } from 'node:timers/promises'
 import { runVerification } from '../../../infrastructure/security/verificationRunner'
@@ -26,7 +27,7 @@ export function createCodingService(
   runs: ReturnType<typeof createRuns>, projects: Pick<ReturnType<typeof createProjects>, 'resolveWorkspace'>,
   models: () => Model[], budget: Pick<ReturnType<typeof createBudget>, 'check'>, metrics: Pick<ReturnType<typeof createMetrics>, 'record'>,
   decisions: DecisionStore, shutdown: AbortSignal,
-  generate?: (modelId: string, prompt: string, signal: AbortSignal) => Promise<{ text: string; tokens: number | null }>,
+  generate?: (modelId: string, prompt: string, signal: AbortSignal) => Promise<{ text: string; breakdown?: TokenBreakdown; tokens: number | null }>,
   compare?: (project: string, registration: Registration) => Pick<DecisionRequest, 'requiredDifficulty' | 'recommendations'> | undefined,
   reviewSetup?: (runId:string) => ReviewSetup | undefined,
   verification?: {settings: ReturnType<typeof createProjects>['getVerification']; storageRoot:string},
@@ -65,7 +66,7 @@ export function createCodingService(
   const queue = runs.coordinate({
     async relay() { throw new Error('단일 편집 요청입니다.') },
     async decide() { throw new Error('추가 판단은 별도 승인이 필요합니다.') },
-    async execute({ task, cwd, base, runId, sessionId }, send) {
+    async execute({ task, cwd, base, runId, sessionId }, send, report) {
       const input = approved.get(task.id)
       approved.delete(task.id)
       if (!input || !cwd || input.runId !== runId || cwd === input.directory) throw new Error('격리 또는 승인 확인 실패')
@@ -76,7 +77,7 @@ export function createCodingService(
       const { model, project, prompt } = input
       const signal = AbortSignal.any([input.interruption ?? shutdown, AbortSignal.timeout((model.timeoutSeconds ?? 120) * 1000)])
       let createdAt = Date.now()
-      let editUsage: { tokens: number | null } = { tokens: null }
+      let editUsage: { breakdown?: TokenBreakdown; tokens: number | null } = { tokens: null }
       let retried = false
       let success = false
       let started = false
@@ -85,7 +86,7 @@ export function createCodingService(
         started = true
         createdAt = Date.now()
         try {
-          await runCoding(model, cwd!, prompt, signal, usage => { editUsage = usage })
+          await runCoding(model, cwd!, prompt, signal, usage => { editUsage = usage; report?.(usage.tokens) })
           success = true
           return null
         } catch (error) {
@@ -240,17 +241,19 @@ export function createCodingService(
     const id = randomUUID()
     const createdAt = Date.now()
     const instruction = planPrompt(prompt)
+    let breakdown: TokenBreakdown | undefined
     let tokens: number | null = null
     let success = false
     let raw: string
     try {
       const result = await generate(model.id, instruction, shutdown)
+      breakdown = result.breakdown
       tokens = result.tokens
       raw = result.text
       success = true
     } finally {
       metrics.record({ attribution:{requestId:rootId,kind:'child',success}, callId:id, project, runId:rootId, modelId:model.id, provider:model.provider,
-        createdAt, mode:'cli', tokens, subscriptionUnits:null })
+        createdAt, mode:'cli', breakdown, tokens, subscriptionUnits:null })
       budget.check(project, rootId, 'cli')
     }
     validate(request)

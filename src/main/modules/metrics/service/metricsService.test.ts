@@ -178,3 +178,31 @@ it('blocks deletion only while the target project confirms or reads a trend', as
     expect(metrics.trendBusy('p')).toBe(false)
   } finally { db.close() }
 })
+
+it('keeps only validated numeric token details across replay, restart and deletion', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'moon-split-'))
+  const path = join(dir, 'metrics.sqlite')
+  let db = new DatabaseSync(path)
+  onTestFinished(() => { if (db.isOpen) db.close(); rmSync(dir, { recursive:true, force:true }) })
+  const metrics = createMetrics(createMetricsRepository(db))
+  const breakdown = {input:8,output:4,cached:5,cacheWrite:0,reasoning:2}
+  const call = {...api,mode:'cli' as const,estimatedCostUsd:null,tokens:12,breakdown}
+  expect(() => metrics.record({...call,tokens:11})).toThrow()
+  const attribution = {requestId:'root',kind:'child' as const,success:true}
+  expect(metrics.record({...call,attribution})).toBe(true)
+  expect(metrics.record({...call,breakdown:undefined})).toBe(false)
+  db.close()
+  db = new DatabaseSync(path)
+  const repo = createMetricsRepository(db)
+  expect(repo.list()).toEqual([call])
+  expect(repo.period({project:'project',from:0,to:124})[0].breakdown).toEqual(breakdown)
+  const restored = createMetrics(repo, memoryVictoriaMetrics())
+  const period = {project:'project',from:0,to:124}
+  expect(restored.dashboard(period).requests[0]).toMatchObject({rank:1,requestId:'root',tokens:12})
+  for (let i = 0; i < 2; i++) {
+    expect(restored.recoverTrend(period)).toEqual([])
+    expect(restored.trend(period)).toEqual([{hour:0,calls:1,tokens:12}])
+  }
+  db.exec('DELETE FROM trend_receipts; DELETE FROM call_details; DELETE FROM call_usage')
+  expect(db.prepare('SELECT * FROM call_tokens').all()).toEqual([])
+})
