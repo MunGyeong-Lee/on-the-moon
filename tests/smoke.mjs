@@ -1745,6 +1745,16 @@ esac
   await assert.rejects(inspectAgain(extra.id),/재작업 상태/)
   assert.equal(editCalls,editsBeforeReview+2)
   assert.equal(await cliCalls(),reviewCount+6)
+  const attributed = () => budgetPage.evaluate(project=>window.moon.dashboard({project,from:0,to:Date.now()+1}),projectName)
+  const report = await attributed()
+  const details = report.requests.find(item=>item.requestId===held).details
+  assert.equal(new Set(details.map(row=>row.callId)).size,details.length)
+  assert.ok(details.some(row=>row.runId===held && row.kind==='original'))
+  const edited = details.filter(row=>row.runId===extra.id)
+  assert.equal(edited.filter(row=>row.kind==='review').length,4)
+  assert.equal(edited.filter(row=>row.kind==='child').length,3)
+  assert.ok(!report.unlinked.some(row=>row.runId===extra.id))
+  assert.deepEqual((await attributed()).requests.find(item=>item.requestId===held).details,details)
   await reviewButton('결정사항')
   await budgetPage.locator('.decision').filter({hasText:'재작업 한도 도달'}).waitFor()
   inspectionReply='PASS'

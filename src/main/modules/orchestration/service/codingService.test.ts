@@ -175,6 +175,7 @@ it.each([true,false])('bounds confirmed launch retries and waits for connectivit
     if (recover) await job
     else await expect(job).rejects.toThrow('CLI 편집 실패')
     expect(launch).toHaveBeenCalledTimes(3)
-    expect(record).toHaveBeenCalledTimes(1)
+    expect(record).toHaveBeenCalledTimes(recover?1:0)
+    if (recover) expect(record.mock.calls[0][0].attribution).toEqual({requestId:'root',kind:'retry',success:true})
     expect(decisions.list('s').filter(row=>row.reason==='재시도 한도 도달')).toHaveLength(recover?0:1)
   }))
