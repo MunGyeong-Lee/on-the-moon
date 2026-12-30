@@ -172,7 +172,11 @@ export async function runCoding(model: Model, cwd: string, prompt: string, signa
     })
     const failure = new Error(launch.failureHint ?? '격리된 CLI 편집에 실패했습니다.')
     const stop = superviseGroup(child, signal)
-    child.once('error', () => reject(failure))
+    child.once('error', (error: NodeJS.ErrnoException) => {
+      // Only an OS spawn failure without a PID proves that no edit started.
+      reject(!child.pid && error.syscall?.startsWith('spawn ') && error.code === 'EAGAIN'
+        ? Object.assign(failure, { code: 'SPAWN_NOT_STARTED' }) : failure)
+    })
     child.once('close', code => {
       if (signal.aborted) reject(signal.reason)
       else if (code === 0) resolve()

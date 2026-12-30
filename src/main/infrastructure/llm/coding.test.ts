@@ -139,7 +139,7 @@ unlink escape`)
       await rm(file)
     }
     await expect(readFile(join(cwd, 'started'))).rejects.toMatchObject({ code: 'ENOENT' })
-    await expect(runCoding(model, cwd, 'failed', signal)).rejects.toThrow('CLI')
+    await expect(runCoding(model, cwd, 'failed', signal)).rejects.not.toHaveProperty('code', 'SPAWN_NOT_STARTED')
     expect(await readFile(join(cwd, 'started'), 'utf8')).toBe('failed')
   })
 })
