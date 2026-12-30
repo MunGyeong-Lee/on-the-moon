@@ -1168,9 +1168,31 @@ esac
       assert.equal(await cliCalls(),count+1)
       await app.close()
     } finally { await rm(holdFile,{force:true}) }
+    const priorDb = new DatabaseSync(join(restartDir,'moon.sqlite'))
+    const oldModel='00000000-0000-4000-8000-000000000012'
+    const oldRun='00000000-0000-4000-8000-000000001212'
+    try {
+      priorDb.prepare("INSERT INTO models(id,provider,mode,model,temperature,maxTokens) VALUES (?,'openai','api','legacy',0,100)").run(oldModel)
+      const prior=JSON.parse(priorDb.prepare('SELECT snapshot FROM runs WHERE id=?').get(ids[1]).snapshot)
+      delete prior.resumeState
+      delete prior.conversationProvider
+      delete prior.messageId
+      prior.response=''
+      const stepIds=new Map(prior.steps.map(step=>[step.id,randomUUID()]))
+      for(const step of prior.steps){
+        step.id=stepIds.get(step.id)
+        step.dependsOn=step.dependsOn.map(id=>stepIds.get(id))
+      }
+      Object.assign(prior,{id:oldRun,modelId:oldModel,prompt:'이전 버전 요청'})
+      priorDb.prepare('INSERT INTO runs(id,snapshot) VALUES (?,?)').run(oldRun,JSON.stringify(prior))
+    } finally { priorDb.close() }
     const after = await open(restartDir)
     const item = text => after.getByRole('region',{name:'미완료 작업'}).filter({hasText:text})
     const inspect = text=>item(text).getByRole('button',{name:'재개 전 확인'}).click()
+    await inspect('이전 버전 요청')
+    await item('이전 버전 요청').getByText(/CLI 모델을 다시 선택/).waitFor()
+    assert.equal(await item('이전 버전 요청').getByRole('button',{name:'작업 재개'}).count(),0)
+    await assert.rejects(after.evaluate(id=>window.moon.resumeRun(id,'home','내 프로젝트'),oldRun),/CLI 모델을 다시 선택/)
     await inspect('호출 시작됨')
     await item('호출 시작됨').getByText(/재개를 보류/).waitFor()
     await inspect('유지할 작업')
@@ -1195,7 +1217,7 @@ esac
     await assert.rejects(duplicate())
     await item('유지할 작업').getByRole('button',{name:'작업 재개'}).waitFor()
     const rows = await records()
-    assert.equal(rows.length,3)
+    assert.equal(rows.length,4)
     assert.deepEqual(states(rows),['review','ready',undefined])
     assert.equal(await cliCalls(),count+2)
     await app.close()

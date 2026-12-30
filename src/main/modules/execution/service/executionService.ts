@@ -20,6 +20,7 @@ import type { createExecutionRepository } from '../repository/executionRepositor
 import { completeStep, createRun, logSelectionChanges, startStep, stop as stopRun } from '../domain/run'
 
 type Providers = {
+  isLegacyApi?(id: string): boolean
   list(): { id: string; provider: Provider; model?: string; mode?: 'api' | 'cli' }[]
   run(id: string, prompt: string, signal: AbortSignal, effort?: Effort): Promise<{ text: string; tokens: number | null; usage?: Measurement }>
 }
@@ -420,6 +421,14 @@ export function createRuns(
     const review = await localTasks.review(project, id)
     const last = run.steps.filter(step => Number.isFinite(step.startedAt)).at(-1)
     const state = run.resumeState ? checkpoint(run) : 'review'
+    if (state !== 'finish' && providers.isLegacyApi?.(run.modelId)) {
+      return {
+        state: 'review',
+        lastStep: '이전 API 모델의 요청입니다. CLI 모델을 다시 선택하세요. 기존 요청은 자동으로 전송하지 않습니다.',
+        files: review?.changes.map(change => change.path) ?? [],
+        conflicts: review?.conflicts.length ?? 0
+      }
+    }
     return {
       state: review || state !== run.resumeState ? 'review' : state,
       lastStep: !run.resumeState ? '이전 버전의 중단 기록입니다. 호출 여부를 확인할 수 없어 재개를 보류합니다. CLI 모델을 확인하세요.'
@@ -431,6 +440,8 @@ export function createRuns(
 
   function resume(id: string, sessionId: string, project: string) {
     const run = interrupted(id, sessionId, project)
+    if (!run.resumeState && providers.isLegacyApi?.(run.modelId))
+      throw new Error('이전 API 요청의 재개를 보류합니다. CLI 모델을 다시 선택하세요.')
     if (!run.resumeState) throw new Error('이전 중단 기록의 호출 여부를 확인할 수 없어 재개를 보류합니다.')
     const state = checkpoint(run)
     if (state === 'review' || run.resumeState !== state || reviews?.repository.all().some(row => row.runId === id))
