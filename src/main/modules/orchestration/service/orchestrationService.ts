@@ -110,6 +110,7 @@ export type ReviewStorage = {
 export function createLocalTasks(storage?: ReviewStorage) {
   const trees = new Map<string, PendingReview>()
   const busy = new Set<string>()
+  const inspecting = new Set<string>()
   for (const row of storage?.repository.all() ?? []) trees.set(row.runId, row)
 
   function forget(row: PendingReview) {
@@ -169,10 +170,24 @@ export function createLocalTasks(storage?: ReviewStorage) {
     return inspect(entry)
   }
 
+  // Keep the pending tree through approval, provider accounting and any rework.
+  // The inspection itself still needs read access and exclusive rework writes.
+  async function withInspection(project: string, runId: string, inspectRun: () => Promise<boolean>) {
+    if (trees.get(runId)?.project !== project || busy.has(runId) || inspecting.has(runId))
+      throw new Error('검수할 작업을 확인하세요.')
+    inspecting.add(runId)
+    try {
+      return await inspectRun()
+    } finally {
+      inspecting.delete(runId)
+    }
+  }
+
   async function finish(project: string, runId: string, revision: string, action: 'apply' | 'discard') {
     const row = trees.get(runId)
     if (!row || row.project !== project || busy.has(runId) || !['apply','discard'].includes(action))
       throw new Error('처리할 작업을 확인하세요.')
+    if (inspecting.has(runId)) throw new Error('검수가 끝난 뒤 다시 요청하세요.')
     busy.add(runId)
     try {
       const current = await inspect(row)
@@ -197,5 +212,5 @@ export function createLocalTasks(storage?: ReviewStorage) {
       return (await inspect(row)).revision
     } finally { busy.delete(id) }
   }
-  return { execute, review, finish, rework }
+  return { execute, review, finish, rework, withInspection }
 }

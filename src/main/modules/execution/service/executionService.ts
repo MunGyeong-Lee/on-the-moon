@@ -619,5 +619,5 @@ export function createRuns(
       updateTask(project,task,action==='apply'?'completed':'held',action==='discard'?'변경을 폐기했습니다.':undefined)
   }
 
-  return { allowsHistory: repo.allowsHistory, connectTasks, updateTask, registrations, inspectResume, resume, coordinate, limit, setLimit, finishReview, rework: localTasks.rework, reviewChanges: localTasks.review, list, resumeBudget, recordSelection, listSelections, start, startAi, resumeAi, cancel, close, ensureIdle }
+  return { allowsHistory: repo.allowsHistory, connectTasks, updateTask, registrations, inspectResume, resume, coordinate, limit, setLimit, finishReview, withInspection: localTasks.withInspection, rework: localTasks.rework, reviewChanges: localTasks.review, list, resumeBudget, recordSelection, listSelections, start, startAi, resumeAi, cancel, close, ensureIdle }
 }
