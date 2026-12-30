@@ -46,6 +46,8 @@ import type { ContextSession, ContextState } from './main/modules/context/dto/co
 export type { ContextSession, ContextState } from './main/modules/context/dto/context'
 
 export interface Moon {
+ trendAddress?(project:string): Promise<string|null>
+ setTrendAddress?(project:string,address:string|null): Promise<string|null>
  dashboard(period: DashboardPeriod): Promise<DashboardResult>
  context: {
    get(session:ContextSession):Promise<ContextState>

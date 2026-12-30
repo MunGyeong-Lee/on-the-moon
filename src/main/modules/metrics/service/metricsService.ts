@@ -1,3 +1,4 @@
+import { normalizeAddress, syncTrend } from '../../../infrastructure/monitoring/localTrend'
 import type { VictoriaMetrics } from '../../../infrastructure/monitoring/victoriaMetrics'
 import type { Usage } from '../dto/usage'
 import type { createMetricsRepository } from '../repository/metricsRepository'
@@ -43,7 +44,41 @@ export function createMetrics(repository: ReturnType<typeof createMetricsReposit
     repository.acknowledge(callId)
   }
 
+  const pending = new Map<string,AbortController>()
+  const configuring = new Set<string>()
   return {
+    address: repository.address,
+    async configure(project:string, raw:string|null, confirm:(url:string)=>Promise<boolean>) {
+      if (configuring.has(project)) throw new Error('이미 확인 중입니다.')
+      const target = raw === null ? null : normalizeAddress(raw)
+      configuring.add(project)
+      try {
+        if (target !== null && await confirm(target) !== true) return repository.address(project)
+        pending.get(project)?.abort()
+        repository.setAddress(project,target)
+        return target
+      } finally { configuring.delete(project) }
+    },
+    stopTrends() {
+      for (const controller of pending.values()) controller.abort()
+    },
+    async loadTrend(period:DashboardPeriod) {
+      validatePeriod(period)
+      const {project} = period
+      const target = repository.address(project)
+      if (!target) return null
+      pending.get(project)?.abort()
+      const controller = new AbortController()
+      pending.set(project,controller)
+      try {
+        const samples = repository.period(period).map(({callId,createdAt,tokens})=>({callId,createdAt,tokens}))
+        const result = await syncTrend(normalizeAddress(target),project,samples,controller.signal)
+        controller.signal.throwIfAborted()
+        return result
+      } finally {
+        if (pending.get(project)===controller) pending.delete(project)
+      }
+    },
     record(usage: Usage) {
       const amount = usage.mode === 'api' ? usage.estimatedCostUsd : usage.subscriptionUnits
       if (!usage.callId.trim() || !Number.isSafeInteger(usage.createdAt) ||

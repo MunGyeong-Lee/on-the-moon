@@ -45,7 +45,18 @@ export function createMetricsRepository(db: DatabaseSync) {
     SELECT call_id, project, ?, ?, ?, ? FROM call_usage WHERE call_id=? AND project=?
     ON CONFLICT(call_id) DO NOTHING`)
 
+  db.exec('CREATE TABLE IF NOT EXISTS trend_targets(project TEXT PRIMARY KEY, address TEXT NOT NULL) STRICT')
+  const readTarget = db.prepare('SELECT address FROM trend_targets WHERE project=?')
+  const writeTarget = db.prepare('INSERT OR REPLACE INTO trend_targets VALUES (?,?)')
+  const removeTarget = db.prepare('DELETE FROM trend_targets WHERE project=?')
   return {
+    address(project: string): string | null {
+      return (readTarget.get(project) as {address:string}|undefined)?.address ?? null
+    },
+    setAddress(project: string, address: string | null) {
+      if (address === null) removeTarget.run(project)
+      else writeTarget.run(project,address)
+    },
     invalidate(callId: string) { invalidate.run(callId) },
     acknowledge(callId: string) { acknowledge.run(callId) },
     missing({project, from, to}: DashboardPeriod) {

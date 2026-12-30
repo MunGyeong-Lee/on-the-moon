@@ -103,6 +103,7 @@ else {
       event.preventDefault()
       if (shutdown.signal.aborted) return
       shutdown.abort()
+      metrics.stopTrends()
       const cliStopped = stopCliCalls()
       unregisterInbox()
       try { runs.close() } catch {
@@ -117,7 +118,14 @@ else {
       })
     })
     const handle = createHandle(win)
-    registerMetricsController(handle, metrics)
+    registerMetricsController(handle, metrics, async (project,url) => {
+      const result = await dialog.showMessageBox(win, {
+        type:'question', buttons:['취소','확인 후 저장'], cancelId:0, defaultId:0,
+        message:'이 로컬 VictoriaMetrics 주소에 연결할까요?',
+        detail:[url, project, '선택 기간의 호출 시각, 토큰 수와 가명 식별자만 전송합니다.'].join('\n')
+      })
+      return result.response===1 && !shutdown.signal.aborted
+    })
     registerProjectController(handle, projects)
     registerStorage(handle, createAppState(db))
     registerConversationController(handle, sessions, changed)
