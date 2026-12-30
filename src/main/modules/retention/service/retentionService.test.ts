@@ -1,3 +1,4 @@
+import type { Registration, Status } from '../../execution/dto/run'
 import { registerRetentionController } from '../controller/retentionController'
 import { createBudget } from '../../budget/service/budgetService'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -209,4 +210,58 @@ it.each([false, true])('rejects replay against a replacement project (reopen=%s)
   }
   request({ ...original, sessionId: replacement.id })
   expect(snapshot()).toEqual(before)
+})
+
+function turn(id: string, task: string, status: Registration['status'], project = 'A', runStatus: Status = 'completed') {
+  createExecutionRepository(db).save({
+    id, project, sessionId: project, modelId: 'm', prompt: 'same name', response: '', createdAt: 1,
+    status: runStatus, steps: [], registration: { id: task, sourceId: id, prompt: 'same name', status }
+  })
+}
+
+it.each(['metrics', 'all'] as const)('uses insertion order across restart and rollback (%s)', scope => {
+  turn('z', 'z', 'waiting')
+  turn('y', 'z', 'running')
+  turn('x', 'z', 'review')
+  turn('a', 'z', scope === 'metrics' ? 'completed' : 'held')
+  turn('foreign', 'z', 'waiting', 'B')
+  const before = snapshot()
+  db.close()
+  initialize()
+  const remove = () => createRetention(db).remove({ project: 'A', sessionId: 'A', scope })
+  db.exec("CREATE TRIGGER fault BEFORE DELETE ON projects BEGIN SELECT RAISE(ABORT,'fault'); END")
+  expect(remove).toThrow('프로젝트 기록을 삭제하지 못했습니다.')
+  expect(snapshot()).toEqual(before)
+  db.exec('DROP TRIGGER fault')
+  remove()
+  db.close()
+  initialize()
+  expect(createExecutionRepository(db).list().map(row => row.id)).toEqual(['foreign', 'B'])
+  expect(db.prepare("SELECT count(*) AS n FROM call_usage WHERE project='A'").get()?.n)
+    .toBe(scope === 'metrics' ? 1 : 0)
+  expect(readFileSync(join(directory, 'source'), 'utf8')).toBe('untouched')
+})
+
+it.each(['waiting','queued','running','review','replanning'] as const)('protects latest %s across projects and IDs', status => {
+  turn('first', 'first', 'held')
+  turn('second', 'first', status)
+  turn('other', 'other', 'completed')
+  turn('foreign', 'first', 'completed', 'B')
+  turn('failed', 'first', 'completed', 'A', 'failed')
+  const before = snapshot()
+  expect(() => createRetention(db).remove({ project: 'A', sessionId: 'A', scope: 'all' })).toThrow('진행 중')
+  expect(snapshot()).toEqual(before)
+})
+
+it('does not coalesce legacy registrations without an identity', () => {
+  turn('legacy', '', 'waiting')
+  turn('new', '', 'completed')
+  expect(() => createRetention(db).remove({ project: 'A', sessionId: 'A', scope: 'all' })).toThrow('진행 중')
+})
+
+it.each(['sourceId', 'id'])('keeps active work when a later turn lacks registration.%s', field => {
+  turn('original', 'original', 'running')
+  turn('later', 'original', 'held')
+  db.prepare("UPDATE runs SET snapshot=json_remove(snapshot, ?) WHERE id='later'").run('$.registration.' + field)
+  expect(() => createRetention(db).remove({ project: 'A', sessionId: 'A', scope: 'metrics' })).toThrow('진행 중')
 })

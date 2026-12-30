@@ -17,15 +17,31 @@ export function createRetentionRepository(db: DatabaseSync) {
     }
   }
 
+  function hasActiveWork(project: string) {
+    // Match executionService.registrations: the last completed turn wins, even for equal timestamps.
+    const resolved = new Set<string>()
+    const rows = db.prepare(`SELECT id, json_extract(snapshot,'$.id') AS runId, json_extract(snapshot,'$.status') AS runStatus,
+      json_extract(snapshot,'$.registration.id') AS task,
+      json_extract(snapshot,'$.registration.status') AS status,
+      json_extract(snapshot,'$.registration.sourceId') AS source
+      FROM runs WHERE ${runProject}=? ORDER BY rowid DESC`)
+    for (const { id, runId, runStatus, task, status, source } of rows.iterate(project)) {
+      if (runStatus !== 'completed' && runStatus !== 'cancelled' && runStatus !== 'failed') return true
+      const identified = runStatus === 'completed' && typeof task === 'string' && task.trim().length > 0 &&
+        source === id && runId === id
+      if (status === 'completed' || status === 'held') {
+        if (identified) resolved.add(task)
+      } else if (status !== null && (!identified || !resolved.has(task))) return true
+    }
+    return false
+  }
+
   function blocker(project: string, sessionId: string) {
     if (!db.prepare('SELECT 1 FROM projects p JOIN sessions s ON s.project=p.name WHERE p.name=? AND s.id=?').get(project, sessionId))
       return '프로젝트가 없습니다.'
     if (db.prepare('SELECT 1 FROM pending_reviews WHERE project=?').get(project))
       return '격리 변경을 먼저 반영하거나 폐기하세요.'
-    if (db.prepare(`SELECT 1 FROM runs WHERE ${runProject}=? AND
-        (coalesce(json_extract(snapshot,'$.status'),'') NOT IN ('completed','cancelled','failed')
-         OR json_extract(snapshot,'$.registration.status') IN ('queued','running','waiting','review','replanning'))`).get(project))
-      return '진행 중인 작업을 먼저 종료하세요.'
+    if (hasActiveWork(project)) return '진행 중인 작업을 먼저 종료하세요.'
     if (db.prepare(`SELECT 1 FROM decisions d LEFT JOIN decision_continuations c ON c.requestId=d.id
         WHERE d.sessionId IN (${sessions}) AND (d.status='waiting' OR
           (d.status IN ('approved','automatic') AND c.claimed=0))`).get(project))
