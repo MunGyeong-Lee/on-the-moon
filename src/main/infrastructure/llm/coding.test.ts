@@ -93,8 +93,9 @@ if ls "$HOME/.gemini"; then exit 12; fi
 if echo changed > "$HOME/.gemini/oauth_creds.json"; then exit 13; fi`
 
   it('limits Gemini to one read-only credential and suppresses failure output', async () => {
-    await fake('gemini', boundary + '\ncat')
-    expect(await cli(gemini, 'ok', signal, 'default')).toBe('ok')
+    await fake('gemini', boundary + `
+cat >/dev/null; echo '{"response":"ok"}'`)
+    expect(await cli(gemini, 'ok', signal, 'default')).toEqual({text:'ok',tokens:null})
     await fake('gemini', 'cat >/dev/null; echo private >&2; exit 1')
     await expect(cli(gemini, 'request', signal, 'default')).rejects.toThrow(/^Gemini CLI.*차단됩니다[.]$/)
     await expect(runCoding(gemini, cwd, 'request', signal)).rejects.toThrow(/추가 설정 접근은 차단/)

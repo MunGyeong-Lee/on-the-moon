@@ -1,3 +1,4 @@
+import { parseCli } from './usage'
 import { executeCli, readOnlySandbox } from './coding'
 import type { Effort } from '../../modules/agent/dto/agent'
 import type { Model } from '../../modules/model/dto/model'
@@ -19,21 +20,21 @@ function trackCall(start: ConstructorParameters<typeof Promise<string>>[0]) {
 export class CLIConnectionError extends Error {}
 
 // CLIs use their own login and generation defaults. Never pass stored API keys or prompts in argv.
-export async function cli({ provider, model }: Model, prompt: string, signal: AbortSignal, effort: Effort): Promise<string> {
+export async function cli({ provider, model }: Model, prompt: string, signal: AbortSignal, effort: Effort) {
   signal = AbortSignal.any([shutdown.signal, signal])
   signal.throwIfAborted()
   const explicitEffort = effort !== 'default'
   const commands = {
-    openai: ['codex', 'exec', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only', '-m', model,
+    openai: ['codex', 'exec', '--json', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only', '-m', model,
       ...(explicitEffort ? ['-c', `model_reasoning_effort="${effort}"`] : []), '-'],
-    anthropic: ['claude', '-p', '--no-session-persistence', '--tools', '', '--model', model,
+    anthropic: ['claude', '-p', '--output-format', 'json', '--no-session-persistence', '--tools', '', '--model', model,
       ...(explicitEffort ? ['--effort', effort] : [])],
-    gemini: ['gemini', '--approval-mode', 'plan', '-m', model, '-p', 'Answer the request supplied on stdin.']
+    gemini: ['gemini', '--output-format', 'json', '--approval-mode', 'plan', '-m', model, '-p', 'Answer the request supplied on stdin.']
   }
   const [command, ...args] = commands[provider]
   const launch = await prepare(command!, false)
   signal.throwIfAborted()
-  return trackCall((resolve, reject) => {
+  const stdout = await trackCall((resolve, reject) => {
     const child = executeCli(launch.file, [...launch.args, ...args], { cwd: launch.cwd, env: launch.env, signal, maxBuffer: 4_194_304 },
       (error, stdout) => {
         if (!error) return resolve(stdout)
@@ -43,6 +44,14 @@ export async function cli({ provider, model }: Model, prompt: string, signal: Ab
       })
     child.stdin?.end(prompt)
   })
+  signal.throwIfAborted()
+  try {
+    const response = parseCli(provider, stdout)
+    if (!response.text.trim()) throw new Error()
+    return response
+  } catch {
+    throw new CLIConnectionError(command + ' CLI 응답 형식을 확인할 수 없습니다.')
+  }
 }
 
 export async function checkCli({ provider }: Model, signal: AbortSignal): Promise<string> {

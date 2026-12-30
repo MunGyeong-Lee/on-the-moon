@@ -5,6 +5,15 @@ import { createProviders } from './modelService'
 import { createModelRepository } from '../repository/modelRepository'
 import type { ModelInput } from '../dto/model'
 
+function reply(command: string) {
+  if (command === 'codex') return [
+    {type:'turn.started'}, {type:'item.completed',item:{type:'agent_message',text:'ok'}},
+    {type:'turn.completed'}
+  ].map(row=>JSON.stringify(row)).join('\n')
+  if (command === 'claude') return JSON.stringify({type:'result',subtype:'success',is_error:false,result:'ok'})
+  return JSON.stringify({response:'ok'})
+}
+
 const mocks = vi.hoisted(() => ({ executeCli: vi.fn() }))
 vi.mock('../../../infrastructure/llm/coding', () => ({
   executeCli: mocks.executeCli,
@@ -43,7 +52,7 @@ it('blocks legacy rows without touching ciphertext or unrelated CLI models', asy
   await expect(service.run(id, 'prompt', new AbortController().signal)).rejects.toThrow(/CLI 모델을 다시 선택/)
   expect(mocks.executeCli).not.toHaveBeenCalled()
   mocks.executeCli.mockImplementationOnce((_cmd, _args, _options, callback) => {
-    callback(null, 'ok')
+    callback(null, reply(_cmd))
     return {}
   })
   await expect(service.run(active.id, 'prompt', new AbortController().signal)).resolves.toEqual({ text: 'ok', tokens: null })
@@ -103,12 +112,14 @@ it.each([['openai', 'codex'], ['anthropic', 'claude'], ['gemini', 'gemini']] as 
   const { id } = providers.save({ ...input, provider, mode: 'cli' })
   const end = vi.fn()
   mocks.executeCli.mockImplementation((_cmd, _args, _options, callback) => {
-    callback(null, 'ok')
+    callback(null, reply(_cmd))
     return { stdin: { on: vi.fn(), end } }
   })
   expect(await providers.test(id, true)).toBe('연결 성공')
   const [command, args] = mocks.executeCli.mock.lastCall!
   expect(command).toBe(name)
+  if (name==='codex') expect(args).toContain('--json')
+  else expect(args.slice(args.indexOf('--output-format'),args.indexOf('--output-format')+2)).toEqual(['--output-format','json'])
   expect(args).toContain(input.model)
   expect(args.join(' ')).not.toMatch(/private-key|Reply with OK/)
   expect(end).toHaveBeenCalledWith('Reply with OK.')
@@ -131,7 +142,7 @@ it.each([
 ] as const)('passes %s CLI effort without prompts or generation settings', async (provider, model, flags) => {
   const { id } = providers.save({ ...input, provider, model, mode: 'cli' })
   mocks.executeCli.mockImplementation((_cmd, _args, _options, callback) => {
-    callback(null, 'ok')
+    callback(null, reply(_cmd))
     return {}
   })
   for (const effort of ['default', 'medium'] as const) {
@@ -165,7 +176,7 @@ it.each([
   expect(supportedEfforts(target)).toEqual(levels)
   const { id } = providers.save(target)
   mocks.executeCli.mockImplementation((_cmd, _args, _options, callback) => {
-    callback(null, 'ok')
+    callback(null, reply(_cmd))
     return {}
   })
   for (const effort of codexLevels) {
@@ -233,4 +244,14 @@ it('checks only the CLI version by default and skips cancelled requests', async 
   await expect(providers.run(id, 'prompt', AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' })
   expect(mocks.executeCli).toHaveBeenCalledTimes(1)
   expect(request).not.toHaveBeenCalled()
+})
+
+it('rejects a broken CLI envelope once without exposing its content', async () => {
+  const {id}=providers.save(input)
+  mocks.executeCli.mockImplementationOnce((_cmd,_args,_options,done)=>{
+    done(null,'secret-value {"usage":{"input_tokens":7}}')
+    return {}
+  })
+  await expect(providers.run(id,'private',new AbortController().signal)).rejects.toThrow(/^codex CLI 응답 형식을 확인할 수 없습니다\.$/)
+  expect(mocks.executeCli).toHaveBeenCalledTimes(1)
 })
