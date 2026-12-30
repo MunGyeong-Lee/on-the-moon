@@ -1,3 +1,4 @@
+import { ExecutionBlocked } from '../../execution/service/executionGuard'
 import { setTimeout as delay } from 'node:timers/promises'
 import { runVerification } from '../../../infrastructure/security/verificationRunner'
 import { reviewEdit, type ReviewSetup } from './codingReview'
@@ -113,15 +114,19 @@ export function createCodingService(
             try {
               signal.throwIfAborted()
               validate(input)
-              return decisions.settings(project).presets[model.provider] === input.preset &&
-                (!input.expectedBase || await head(input.directory) === input.expectedBase)
+              if (input.expectedBase && await head(input.directory) !== input.expectedBase) return false
+              return decisions.settings(project).presets[model.provider] === input.preset
             } catch { return false }
           },
           withinBudget: () => !budget.check(project,input.rootId,'cli'),
           isolated: () => cwd !== input.directory && !signal.aborted
         }, {
           save: (_, decision) => {
-            if (decision.action === 'retry') validate(input)
+            if (decision.action !== 'retry') return
+            validate(input)
+            if (!online()) throw new ExecutionBlocked('네트워크 연결 확인 필요')
+            if (decisions.settings(project).presets[model.provider] !== input.preset)
+              throw new ExecutionBlocked('권한 설정이 변경되었습니다.')
           }, attempt
         }, failed) !== 'completed') throw new Error('편집 중단')
       } catch {
