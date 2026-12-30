@@ -2,7 +2,7 @@ import type { Handle } from '../../../common/ipc'
 import type { DashboardPeriod, DashboardResult } from '../dto/dashboard'
 import type { createMetrics } from '../service/metricsService'
 
-export function registerMetricsController(handle: Handle, metrics: Pick<ReturnType<typeof createMetrics>, 'dashboard'|'loadTrend'|'address'|'configure'>,
+export function registerMetricsController(handle: Handle, metrics: Pick<ReturnType<typeof createMetrics>, 'identity'|'archives'|'dashboard'|'loadTrend'|'address'|'configure'>,
   confirm: (project:string,url:string)=>Promise<boolean>) {
   function projectName(value:unknown) {
     if (typeof value !== 'string' || !value.trim() || value.trim()!==value || /[\x00-\x1f]/.test(value))
@@ -18,16 +18,24 @@ export function registerMetricsController(handle: Handle, metrics: Pick<ReturnTy
   handle('metrics:dashboard', async (...args: unknown[]): Promise<DashboardResult> => {
     const period = args[0] as Partial<DashboardPeriod> | null
     if (args.length !== 1 || !period || typeof period !== 'object' || Array.isArray(period) ||
-        Object.keys(period).some(key => !['project','from','to'].includes(key)) ||
+        Object.keys(period).some(key => !['project','from','to','archiveId'].includes(key)) ||
         typeof period.project !== 'string' || !period.project.trim() || period.project !== period.project.trim() ||
         period.project.includes('\0') || typeof period.from !== 'number' || typeof period.to !== 'number' ||
         !Number.isSafeInteger(period.from) || !Number.isSafeInteger(period.to) || period.from > period.to)
       throw new Error('프로젝트와 조회 기간을 확인하세요.')
-    const { project, from, to } = period
+    const { project, from, to, archiveId } = period
+    const archives = metrics.archives()
+    if (archiveId !== undefined) {
+      if (typeof archiveId !== 'string' || !archives.some(row => row.id === archiveId))
+        throw new Error('보존 통계를 확인하세요.')
+      return { ...metrics.dashboard({ project, from, to, archiveId }), archives, trend:null }
+    }
+    const owner = metrics.identity(project)
     const query = { project, from, to }
     const dashboard = metrics.dashboard(query)
     let trend: DashboardResult['trend'] = null
     try { trend = await metrics.loadTrend(query) } catch { /* SQLite totals remain available. */ }
-    return { ...dashboard, trend }
+    if (owner !== metrics.identity(project)) throw new Error('프로젝트가 변경되었습니다.')
+    return { ...dashboard, archives, trend }
   })
 }

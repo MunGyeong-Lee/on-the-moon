@@ -41,3 +41,28 @@ it('requires a fresh confirmation per destination and isolates projects', async 
     expect(await service.loadTrend({project:'p',from:0,to:5})).toBeNull()
   } finally { db.close() }
 })
+
+it('reads archives locally and rejects a delayed response after same-name replacement', async () => {
+  const db = new DatabaseSync(':memory:')
+  try {
+    db.exec("CREATE TABLE projects(name TEXT, mainId TEXT); INSERT INTO projects VALUES('A','current')")
+    const service = createMetrics(createMetricsRepository(db))
+    db.exec(`INSERT INTO call_usage VALUES('old','A','r','m','openai',1,25,'cli',NULL,NULL);
+      INSERT INTO metric_archives VALUES('old','original',0)`)
+    let request!: (...args:unknown[])=>unknown
+    registerMetricsController((name,fn)=>{
+      if(name==='metrics:dashboard') request=fn as typeof request
+    },service,async()=>false)
+    const load = vi.spyOn(service,'loadTrend').mockResolvedValue([])
+    const period = {project:'A',from:0,to:2}
+    await expect(request({...period,archiveId:'original'})).resolves.toMatchObject({
+      totals:{tokens:25},trend:null,archives:[{name:'A',id:'original',legacy:false}]
+    })
+    for (const archiveId of [null,42,'','other']) await expect(request({...period,archiveId})).rejects.toThrow()
+    expect(load).not.toHaveBeenCalled()
+    const delayed = request(period)
+    db.exec("UPDATE projects SET mainId='replacement'")
+    await expect(delayed).rejects.toThrow('프로젝트가 변경')
+    await expect(request(period)).resolves.toMatchObject({totals:{calls:0}})
+  } finally { db.close() }
+})

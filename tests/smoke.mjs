@@ -145,7 +145,9 @@ esac
     await app.close()
   }
   {
-    const view = await open(join(dir,'dashboard-fixture'))
+    const home = join(dir,'dashboard-fixture')
+    let view = await open(home)
+    const ids = [randomUUID(),randomUUID(),randomUUID()]
     const db = new DatabaseSync(join(dir,'dashboard-fixture','moon.sqlite'))
     try {
       const usage = db.prepare('INSERT INTO call_usage VALUES (?,?,?,?,?,?,?,?,?,?)')
@@ -156,7 +158,37 @@ esac
         usage.run(id,'내 프로젝트',id,'fixture','openai',time,10*(index+1),'api',0.25,null)
         detail.run(id,'내 프로젝트','request-A',kind,100*(index+1),index%2?'failure':'success')
       }
+      const archive = db.prepare('INSERT INTO metric_archives(call_id,archive_id,legacy) VALUES(?,?,0)')
+      for (const [i,id] of ids.entries()) {
+        const call='archived-'+i
+        usage.run(call,i===2?'이전 프로젝트':'내 프로젝트',call,'fixture','openai',Date.UTC(2026,0,1),701+i,'api',1,null)
+        archive.run(call,id)
+      }
     } finally { db.close() }
+    const period={project:'내 프로젝트',from:Date.UTC(2026,0,1),to:Date.UTC(2026,0,3)}
+    async function verifyArchives(){
+      const current=await view.evaluate(query=>window.moon.dashboard(query),period)
+      assert.equal(current.totals.tokens,100)
+      assert.deepEqual(current.archives.map(a=>a.id).sort(),[...ids].sort())
+      for(const [i,archiveId] of ids.entries()){
+        const query={...period,archiveId}
+        const result=await view.evaluate(input=>window.moon.dashboard(input),query)
+        assert.deepEqual(result.period,query)
+        assert.equal(result.totals.tokens,701+i)
+        assert.equal(result.trend,null)
+      }
+      await assert.rejects(view.evaluate(input=>window.moon.dashboard(input),{...period,archiveId:randomUUID()}))
+    }
+    await verifyArchives()
+    await view.getByRole('button',{name:'대시보드',exact:true}).click()
+    const initial=view.getByRole('main',{name:'대시보드'})
+    await initial.getByLabel('시작일 (UTC)').fill('2026-01-01')
+    await initial.getByLabel('종료일 (UTC)').fill('2026-01-02')
+    await initial.getByLabel('통계 대상').selectOption(ids[0])
+    await initial.getByText('701 토큰',{exact:true}).waitFor()
+    await app.close()
+    view=await open(home)
+    await verifyArchives()
     await view.getByRole('button',{name:'대시보드',exact:true}).click()
     const dashboard = view.getByRole('main',{name:'대시보드'})
     const start = dashboard.getByLabel('시작일 (UTC)')
@@ -176,6 +208,18 @@ esac
       await dashboard.getByText(value,{exact:true}).waitFor()
     }
     assert.equal(await dashboard.getByText(/추이를 불러올 수 없습니다/).count(),0)
+    const target=dashboard.getByLabel('통계 대상')
+    await dashboard.getByRole('tab',{name:'의사결정'}).click()
+    for(const [i,id] of ids.entries()){
+      await target.selectOption(id)
+      await dashboard.getByText((701+i)+' 토큰',{exact:true}).waitFor()
+      assert.ok(await dashboard.getByRole('tab',{name:'의사결정'}).isDisabled())
+      assert.equal(await dashboard.locator('summary').count(),0)
+      await checkPeriod()
+    }
+    await target.selectOption('')
+    await dashboard.getByText('100 토큰',{exact:true}).waitFor()
+    assert.ok(await dashboard.getByRole('tab',{name:'의사결정'}).isEnabled())
     await dashboard.locator('summary').filter({hasText:'SQLite만 사용'}).click()
     const address = dashboard.getByLabel('VictoriaMetrics 주소')
     const save = dashboard.getByRole('button',{name:'주소 확인'})
@@ -194,7 +238,13 @@ esac
         return {response:globalThis.responses.shift(),checkboxChecked:false}
       }
       ipcMain.removeHandler('metrics:dashboard')
-      ipcMain.handle('metrics:dashboard',(_event,period)=>({...report,period,trend:globalThis.testTrend??null}))
+      ipcMain.handle('metrics:dashboard',async (_event,period)=>{
+        if(period.archiveId){
+          await new Promise(resolve=>{globalThis.releaseArchive=resolve})
+          return {...report,period,totals:{...report.totals,tokens:999}}
+        }
+        return {...report,period,trend:globalThis.testTrend??null}
+      })
     },snapshot)
     const first='http://127.0.0.1:18428'
     const second='http://[::1]:18429'
@@ -226,6 +276,17 @@ esac
     await dashboard.getByText('2026-01-01 00:00 · 호출 1건 · 0 토큰').waitFor()
     await dashboard.getByText('2026-01-01 01:00 · 호출 2건 · 미제공').waitFor()
     await checkPeriod()
+    await target.selectOption(ids[0])
+    await dashboard.getByText('불러오는 중…').waitFor()
+    assert.equal(await dashboard.getByRole('region',{name:'시간별 추이'}).count(),0)
+    assert.equal(await address.count(),0)
+    await target.selectOption('')
+    await dashboard.getByText('100 토큰',{exact:true}).waitFor()
+    await app.evaluate(()=>{globalThis.releaseArchive()})
+    await view.evaluate(()=>window.moon.trendAddress('내 프로젝트'))
+    await dashboard.getByText('2026-01-01 00:00 · 호출 1건 · 0 토큰').waitFor()
+    assert.equal(await dashboard.getByText('999 토큰',{exact:true}).count(),0)
+    await dashboard.locator('summary').click()
     await dashboard.getByRole('button',{name:'연결 해제'}).click()
     await dashboard.getByText('연결을 해제했습니다.').waitFor()
     assert.equal(await stored(),null)
