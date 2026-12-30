@@ -98,6 +98,17 @@ function Settings({project,models,provider}:{project:string;models:Model[];provi
   </details>
 }
 
+function Guidance({kind}:{kind:DecisionRecord['kind']}){
+  const execution=kind==='execution'
+  return <div>
+    <p>승인하면 {execution?'요청한 실행을 허용합니다. 실행 시 비용이 발생할 수 있습니다.':'제안을 수락합니다. 후속 실행에는 별도의 권한과 예산 기준이 적용됩니다.'}</p>
+    <p>거절하면 {execution?'이 요청으로 실행하지 않습니다.':'이 제안에 따른 작업을 진행하지 않습니다.'}</p>
+    <small>{execution
+      ? '요청한 작업과 실행 범위가 일치할 때만 승인을 추천합니다. 실행 후에는 비용이나 파일 변경이 남을 수 있습니다.'
+      : '제안이 요청한 목표와 일치할 때만 승인을 추천합니다. 이후 작업이 이 결정을 기준으로 진행됩니다.'}</small>
+  </div>
+}
+
 export function Decisions({project,provider,models,sessionId,ask,records,error,loaded}:DecisionContext &
   ReturnType<typeof useDecisions> & {models:Model[]}){
   const [busy,setBusy]=useState(false)
@@ -155,7 +166,7 @@ export function Decisions({project,provider,models,sessionId,ask,records,error,l
             await api.respond(sessionId,row.id,'reject')
           })}>요청 거절</button>
         </> : <>
-          <small>승인하면 {row.kind==='execution'?'실행을 허용합니다':'제안을 수락합니다'}. 거절하면 이 요청을 허용하지 않습니다.</small>
+          <Guidance kind={row.kind}/>
           <div className="row">{(['approve','reject'] as const).map(answer=>
             <button key={answer} disabled={busy||!!error} onClick={()=>void perform(async()=>{
               await api.respond(sessionId,row.id,answer)
