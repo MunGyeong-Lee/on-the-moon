@@ -1,3 +1,4 @@
+import type { CallDetail, DashboardPeriod } from '../dto/dashboard'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Usage } from '../dto/usage'
 
@@ -9,6 +10,12 @@ export function createMetricsRepository(db: DatabaseSync) {
     CHECK ((mode = 'api' AND subscription_units IS NULL)
         OR (mode = 'cli' AND estimated_cost_usd IS NULL))
   ) STRICT`)
+  db.exec(`CREATE TABLE IF NOT EXISTS call_details (
+    call_id TEXT PRIMARY KEY REFERENCES call_usage(call_id), project TEXT NOT NULL,
+    request_id TEXT NOT NULL CHECK(length(trim(request_id)) > 0),
+    kind TEXT CHECK(kind IN ('original','child','review','retry','compression')),
+    response_ms INTEGER CHECK(response_ms >= 0), outcome TEXT CHECK(outcome IN ('success','failure'))
+  ) STRICT`)
   const insert = db.prepare(`INSERT INTO call_usage
     (call_id, project, run_id, model_id, provider, created_at, tokens, mode, estimated_cost_usd, subscription_units)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(call_id) DO NOTHING`)
@@ -16,7 +23,26 @@ export function createMetricsRepository(db: DatabaseSync) {
     provider, created_at AS createdAt, tokens, mode, estimated_cost_usd AS estimatedCostUsd,
     subscription_units AS subscriptionUnits FROM call_usage ORDER BY created_at, call_id`)
 
+  const period = db.prepare(`SELECT u.call_id AS callId, u.project, u.run_id AS runId,
+    u.model_id AS modelId, u.provider, u.created_at AS createdAt, u.tokens, u.mode,
+    u.estimated_cost_usd AS estimatedCostUsd, u.subscription_units AS subscriptionUnits,
+    d.request_id AS requestId, d.kind, d.response_ms AS responseMs, d.outcome
+    FROM call_usage u LEFT JOIN call_details d ON d.call_id=u.call_id AND d.project=u.project
+    WHERE u.project=? AND u.created_at>=? AND u.created_at<? ORDER BY u.created_at,u.call_id`)
+
+  const attach = db.prepare(`INSERT INTO call_details
+    (call_id, project, request_id, kind, response_ms, outcome)
+    SELECT call_id, project, ?, ?, ?, ? FROM call_usage WHERE call_id=? AND project=?
+    ON CONFLICT(call_id) DO NOTHING`)
+
   return {
+    attach(detail: Pick<CallDetail, 'callId'|'project'|'kind'|'responseMs'|'outcome'> & {requestId:string}) {
+      return attach.run(detail.requestId, detail.kind, detail.responseMs, detail.outcome,
+        detail.callId, detail.project).changes === 1
+    },
+    period({project, from, to}: DashboardPeriod) {
+      return period.all(project, from, to) as CallDetail[]
+    },
     insert(usage: Usage) {
       return insert.run(usage.callId, usage.project, usage.runId, usage.modelId, usage.provider,
         usage.createdAt, usage.tokens, usage.mode, usage.estimatedCostUsd ?? null,

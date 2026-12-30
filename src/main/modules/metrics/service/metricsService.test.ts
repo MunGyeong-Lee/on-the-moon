@@ -44,3 +44,56 @@ it('distinguishes unknown from zero and rejects invalid measurements', () => {
   expect(() => metrics.record({ ...api, estimatedCostUsd: NaN })).toThrow()
   expect(metrics.list().map(row => row.estimatedCostUsd)).toEqual([null, 0])
 })
+
+it('ranks distinct calls by original request in a project and half-open period', () => {
+  const db = new DatabaseSync(':memory:')
+  onTestFinished(() => db.close())
+  const metrics = createMetrics(createMetricsRepository(db))
+  const link = db.prepare('INSERT OR IGNORE INTO call_details VALUES (?, ?, ?, ?, ?, ?)')
+  const period = { project: api.project, from: 100, to: 200 }
+  const kinds = ['child', 'review', 'retry', 'compression'] as const
+  for (const [i, kind] of kinds.entries()) {
+    const usage = { ...api, callId: kind, runId: 'run-' + kind, createdAt: 100 + i, tokens: (i+1)*10 }
+    expect(metrics.record(usage)).toBe(true)
+    expect(metrics.record(usage)).toBe(false)
+    const detail = {callId:kind,project:api.project,requestId:'root',kind,responseMs:[1000,3000][i] ?? null,
+      outcome: (['success','failure'] as const)[i] ?? null}
+    expect(metrics.attach({...detail,project:'other'})).toBe(false)
+    expect(metrics.attach(detail)).toBe(true)
+    expect(metrics.attach({...detail,requestId:'other'})).toBe(false)
+  }
+  for (const createdAt of [99,200]) {
+    const id = String(createdAt)
+    metrics.record({ ...api, callId: id, createdAt, tokens: 999 })
+    link.run(id, api.project, 'root', 'child', 0, 'success')
+  }
+  metrics.record({ ...api, project: 'other', tokens: 999 })
+  link.run(api.callId, 'other', 'root', 'original', 0, 'failure')
+  metrics.record({ ...api, callId: 'cli', createdAt: 199, mode: 'cli', estimatedCostUsd: null,
+    subscriptionUnits: 7, tokens: 99 })
+  link.run('cli', api.project, 'small', 'original', null, null)
+  const report = metrics.dashboard(period)
+  expect(report.totals).toEqual({ calls: 5, tokens: 199, apiCostUsd: 8, subscriptionUnits: 7,
+    averageResponseMs: 2000, timedCalls: 2, successPercent: 50, resolvedCalls: 2 })
+  expect(report.requests.map(row => [row.requestId,row.tokens,row.rank])).toEqual([['root',100,1],['small',99,2]])
+  expect(report.requests[0].details.map(row => row.kind)).toEqual(kinds)
+  expect(report.requests[0].details.reduce((n,row) => n + row.tokens!, 0)).toBe(100)
+  expect(metrics.dashboard(period)).toEqual(report)
+  expect(() => metrics.dashboard({ ...period, from: 201 })).toThrow(/period/)
+})
+
+it('does not infer missing ownership, usage or outcomes', () => {
+  const db = new DatabaseSync(':memory:')
+  onTestFinished(() => db.close())
+  const metrics = createMetrics(createMetricsRepository(db))
+  metrics.record(api)
+  metrics.record({ ...api, callId: 'unknown', tokens: null, estimatedCostUsd: null })
+  db.exec(`INSERT INTO call_details VALUES ('a','other','foreign','original',500,'success'),
+    ('unknown','project','root','retry',NULL,NULL)`)
+  const report = metrics.dashboard({ project: api.project, from: 0, to: 200 })
+  expect(report.unlinked.map(row => row.callId)).toEqual(['a'])
+  expect(report.requests).toHaveLength(1)
+  expect(report.requests[0]).toMatchObject({ requestId: 'root', rank: null, tokens: null })
+  expect(report.totals).toMatchObject({ tokens: null, apiCostUsd: null, subscriptionUnits: null,
+    successPercent: null, averageResponseMs: null })
+})
