@@ -1,6 +1,15 @@
 import type { Provider } from '../../model/dto/model'
 
+export type TokenBreakdown = {
+  input: number
+  output: number
+  cached?: number
+  cacheWrite?: number
+  reasoning?: number
+}
+
 export type Usage = {
+  breakdown?: TokenBreakdown
   callId: string
   project: string
   runId: string

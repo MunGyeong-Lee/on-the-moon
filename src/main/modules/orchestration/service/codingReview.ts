@@ -1,3 +1,4 @@
+import type { TokenBreakdown } from '../../metrics/dto/usage'
 import type { InspectionResult } from '../../../../shared'
 import type { createReworks } from '../repository/reworkRepository'
 import { runCoding } from '../../../infrastructure/llm/coding'
@@ -106,15 +107,17 @@ export function createInspection(runs: ReturnType<typeof createRuns>, projects: 
       const createdAt=Date.now()
       let verdict:string
       let reviewed=false
-      let tokens:number|null=null
+      let breakdown: TokenBreakdown | undefined
+      let tokens: number | null = null
       if(owner) reworks.transition(runId,'ready','inspecting')
       try {
         const result=await providers.run(modelId,prompt,signal)
-        tokens=result.tokens
+        breakdown = result.breakdown
+        tokens = result.tokens
         verdict=result.text.trim()
         reviewed=true
       } finally {
-        metrics.record({attribution:{requestId:root,kind:'review',success:reviewed},callId:id,project,runId,modelId,provider,mode:'cli',createdAt,tokens,subscriptionUnits:null})
+        metrics.record({attribution:{requestId:root,kind:'review',success:reviewed},callId:id,project,runId,modelId,provider,mode:'cli',createdAt,breakdown,tokens,subscriptionUnits:null})
         budget.check(project,root,'cli')
       }
       await snapshot()
@@ -138,7 +141,7 @@ export function createInspection(runs: ReturnType<typeof createRuns>, projects: 
         checkEdit()
         reworks.transition(runId,'inspecting','editing')
         const started=Date.now()
-        let editUsage: { tokens: number | null } = { tokens: null }
+        let editUsage: { breakdown?: TokenBreakdown; tokens: number | null } = { tokens: null }
         let edited=false
         try {
           await runCoding(editor,row.path,'기존 격리 변경이 검수를 통과하지 못했습니다. 아래 작업의 미흡한 부분만 수정하세요.\n'+owner.prompt,
