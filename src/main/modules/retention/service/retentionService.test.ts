@@ -1,3 +1,4 @@
+import { createBudget } from '../../budget/service/budgetService'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -133,4 +134,49 @@ it('rejects unsafe inputs', () => {
   // @ts-expect-error Untrusted caller supplied an unsupported scope.
   expect(() => service.remove({ project: 'A', scope: 'other' })).toThrow()
   expect(snapshot()).toEqual(before)
+})
+
+it.each(['all', 'metrics'] as const)('cleans only owned budget references on %s deletion', scope => {
+  // Replace the legacy stub settings with records emitted by the budget service.
+  db.exec('DELETE FROM budget_limits; DELETE FROM budget_events')
+  const metrics = createMetricsRepository(db)
+  const budget = createBudget(db, metrics, () => {})
+  const limit = { project: null, amount: 40, unit: 'tokens', enabled: true } as const
+  for (const period of ['day', 'month', 'task'] as const) budget.save({ ...limit, period })
+  db.exec(`INSERT INTO runs VALUES('shared','{"id":"shared","project":"A","messageId":"shared","status":"completed"}');
+    INSERT INTO runs VALUES('foreign','{"id":"foreign","project":"B","messageId":"shared","status":"completed"}')`)
+  for (const runId of ['A', 'B', 'shared', 'missing']) budget.save({ ...limit, period: 'task', runId })
+  for (const project of ['A', 'B']) {
+    metrics.insert({ project, runId: project, callId: 'call' + project, modelId: 'm', provider: 'openai',
+      mode: 'cli', tokens: null, subscriptionUnits: null, createdAt: 2 })
+  }
+  budget.check('B', 'B', 'cli', 3)
+  const events = () => db.prepare('SELECT setting, event FROM budget_events ORDER BY setting,event').all()
+  const before = events()
+  const referencesA = (row: typeof before[number]) => JSON.parse(String(row.event))[5] === 'callA'
+  expect(before.filter(referencesA).map(row => JSON.parse(String(row.setting)).period).sort()).toEqual(['day', 'month'])
+  metrics.insert({ project: 'A', runId: 'A', callId: 'corrected', modelId: 'm', provider: 'openai',
+    mode: 'cli', tokens: null, subscriptionUnits: null, createdAt: 2 })
+  budget.correct('corrected', 'tokens', 7)
+  budget.check('A', 'A', 'cli', 3)
+  expect(events().some(row => JSON.parse(String(row.setting)).runId === 'A')).toBe(true)
+  const retainedLimits = budget.list().filter(row => row.runId !== 'A')
+  expect(retainedLimits).toHaveLength(6)
+  const original = snapshot()
+  db.exec("CREATE TRIGGER abortDelete BEFORE DELETE ON projects BEGIN SELECT RAISE(ABORT,'rollback'); END")
+  expect(() => createRetention(db).remove({ project: 'A', scope })).toThrow()
+  expect(snapshot()).toEqual(original)
+  db.exec('DROP TRIGGER abortDelete')
+  createRetention(db).remove({ project: 'A', scope })
+  db.close()
+  const reopened = initialize()
+  const restored = createBudget(db, reopened, () => {})
+  expect(restored.list()).toEqual(retainedLimits)
+  expect(events()).toEqual(scope === 'all' ? before.filter(row => !referencesA(row)) : before)
+  const notifications: unknown[] = []
+  createBudget(db, reopened, event => notifications.push(event)).check('B', 'B', 'cli', 3)
+  expect(notifications).toEqual([])
+  expect(reopened.list().some(row => row.callId === 'callA')).toBe(scope === 'metrics')
+  expect(db.prepare("SELECT value FROM budget_corrections WHERE callId='corrected'").get()?.value)
+    .toBe(scope === 'metrics' ? 7 : undefined)
 })
