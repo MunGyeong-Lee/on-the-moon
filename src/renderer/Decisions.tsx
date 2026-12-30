@@ -98,6 +98,15 @@ export function Decisions({project,provider,models,sessionId,ask,records,error,l
   const [busy,setBusy]=useState(false)
   const [failure,setFailure]=useState('')
   const settings=useRef<HTMLDivElement>(null)
+  const [eligible,setEligible]=useState<string[]>([])
+  const [resuming,setResuming]=useState<string>()
+  useEffect(()=>{
+    let current=true
+    window.moon.orchestration.resumable(sessionId).then(ids=>{
+      if(current)setEligible(ids)
+    },()=>{if(current)setEligible([])})
+    return ()=>{current=false}
+  },[sessionId,records,resuming])
   async function perform(action:()=>Promise<void>){
     setBusy(true)
     setFailure('')
@@ -117,6 +126,16 @@ export function Decisions({project,provider,models,sessionId,ask,records,error,l
         <h3>{row.title}</h3>
         {row.modelId && <p>{model?label(model):row.modelId}</p>}
         <p>{row.reason}</p>
+        {row.status==='approved' && eligible.includes(row.id) && <>
+          <p>중단된 요청입니다. 재개하면 권한과 원 요청 예산을 확인한 후 추가 호출 비용이 발생할 수 있습니다.</p>
+          <button disabled={!!resuming || !!error} onClick={async()=>{
+            setFailure('')
+            setResuming(row.id)
+            try { await window.moon.orchestration.resume(sessionId,row.id) }
+            catch { setFailure('재개하지 못했습니다. 승인 상태, 작업 폴더, 모델과 예산을 확인하세요.') }
+            finally {setResuming(undefined)}
+          }}>승인한 작업 재개</button>
+        </>}
         {row.status==='waiting' && (configure ? <>
           <button onClick={()=>{
             const details=settings.current?.querySelector('details')

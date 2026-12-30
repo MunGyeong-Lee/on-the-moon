@@ -1508,6 +1508,11 @@ esac
   const planCard = reopened.locator('.decision').filter({hasText:'하위 작업 계획 확인'})
   await planCard.getByText(/planned-one.*planned-two/s).waitFor()
   assert.equal(editCalls,beforePlan)
+  const savedPlan = await mkdtemp(join(dir,'plan-copy-'))
+  const planDb = new DatabaseSync(join(budgetDir,'moon.sqlite'))
+  try { planDb.prepare('VACUUM INTO ?').run(join(savedPlan,'moon.sqlite')) }
+  finally { planDb.close() }
+  const planId = (await records(reopened)).find(row=>row.status==='waiting' && row.title==='하위 작업 계획 확인').id
   const flowTab=reopened.getByRole('button',{name:'작업 흐름',exact:true})
   await flowTab.click()
   await reopened.getByText('계획 확인 대기 · 하위 작업 배정 전').waitFor({timeout:5000})
@@ -1640,12 +1645,66 @@ esac
       if(!unanswered) await delay(50)
     }
     assert.ok(unanswered)
+    // Copy a waiting checkpoint before graceful shutdown cancels the original.
+    const savedDir = await mkdtemp(join(dir,'approval-copy-'))
+    const snapshot = new DatabaseSync(join(budgetDir,'moon.sqlite'))
+    try { snapshot.prepare('VACUUM INTO ?').run(join(savedDir,'moon.sqlite')) }
+    finally {snapshot.close()}
     await app.close()
     await waiting
     const afterQuit=await open(budgetDir)
     assert.equal((await records(afterQuit)).find(row=>row.id===unanswered.id).status,'cancelled')
     await assert.rejects(afterQuit.evaluate(id=>window.moon.decisions.respond('home',id,'approve'),unanswered.id))
     assert.equal(inspection.prepare('SELECT count(*) AS n FROM call_usage WHERE run_id=?').get(unanswered.id).n,0)
+    await app.close()
+    const beforeApproval=await open(savedDir)
+    await beforeApproval.evaluate(id=>window.moon.decisions.respond('home',id,'approve'),unanswered.id)
+    await app.close()
+    const approvalDb=new DatabaseSync(join(savedDir,'moon.sqlite'),{readOnly:true})
+    try {
+      const count=()=>approvalDb.prepare('SELECT count(*) AS n FROM call_usage WHERE run_id=?').get(unanswered.id).n
+      assert.equal(count(),0)
+      await writeFile(join(dir,'codex'), '#!/bin/bash\n/bin/cat > continued.txt\n',{mode:0o700})
+      const afterApproval=await open(savedDir)
+      await afterApproval.getByRole('button',{name:'결정사항',exact:true}).click()
+      const resumeButton=afterApproval.getByRole('button',{name:'승인한 작업 재개'})
+      await resumeButton.waitFor({timeout:5000})
+      assert.equal(count(),0)
+      await resumeButton.click()
+      for(let attempt=0;attempt<120;attempt++) {
+        const status=await afterApproval.evaluate(id=>window.moon.listRuns().then(rows=>rows.find(r=>r.id===id)?.status),unanswered.id)
+        if(status==='completed')break
+        if(attempt===119)assert.fail(status+': '+await afterApproval.locator('aside').innerText())
+        await delay(50)
+      }
+      await assert.rejects(afterApproval.evaluate(id=>window.moon.orchestration.resume('home',id),unanswered.id))
+      const afterDb=new DatabaseSync(join(savedDir,'moon.sqlite'),{readOnly:true})
+      try {
+        assert.equal(afterDb.prepare('SELECT count(*) AS n FROM call_usage WHERE run_id=?').get(unanswered.id).n,1)
+        const saved=afterDb.prepare('SELECT path FROM pending_reviews WHERE runId=?').get(unanswered.id)
+        assert.ok(saved && existsSync(join(saved.path,'continued.txt')))
+      } finally {afterDb.close()}
+      assert.equal(existsSync(join(changedFolder,'continued.txt')),false)
+    } finally {approvalDb.close()}
+    await app.close()
+    const planCheckpoint=await open(savedPlan)
+    await planCheckpoint.evaluate(id=>window.moon.decisions.respond('home',id,'approve'),planId)
+    await app.close()
+    const planRestart=await open(savedPlan)
+    await planRestart.getByRole('button',{name:'결정사항',exact:true}).click()
+    const continuePlan=planRestart.getByRole('button',{name:'승인한 작업 재개'})
+    await continuePlan.waitFor({timeout:5000})
+    const beforeResume=(await planRestart.evaluate(()=>window.moon.listRuns())).length
+    const attempts=await cliCalls()
+    await continuePlan.click()
+    const edits=planRestart.locator('.decision').filter({hasText:'CLI 격리 편집'}).filter({hasText:'응답 대기'})
+    await edits.nth(1).waitFor({timeout:5000})
+    assert.equal((await planRestart.evaluate(()=>window.moon.listRuns())).length,beforeResume+2)
+    assert.equal(await cliCalls(),attempts)
+    await assert.rejects(planRestart.evaluate(id=>window.moon.orchestration.resume('home',id),planId))
+    for(const name of ['planned-one','planned-two'])
+      await edits.filter({hasText:name}).getByRole('button',{name:'거절',exact:true}).click()
+    assert.equal(await cliCalls(),attempts)
     assert.equal(inspection.prepare('SELECT count(*) AS n FROM pending_reviews').get().n,1)
   } finally { inspection.close() }
   }

@@ -7,6 +7,8 @@ const moon: Moon = {
     setAutoCompress: (session, enabled) => ipcRenderer.invoke('context:setAutoCompress', session, enabled)
   },
   orchestration: {
+    resumable: session => ipcRenderer.invoke('orchestration:resumable',session),
+    resume: (session,id) => ipcRenderer.invoke('orchestration:resume',session,id),
     pendingReports: project => ipcRenderer.invoke('orchestration:pendingReports', project),
     markProcessed: (project, id) => ipcRenderer.invoke('orchestration:markProcessed', project, id),
     onReport: callback => {
