@@ -1802,6 +1802,38 @@ esac
   const planCard = reopened.locator('.decision').filter({hasText:'하위 작업 계획 확인'})
   await planCard.getByText(/planned-one.*planned-two/s).waitFor()
   assert.equal(editCalls,beforePlan)
+  async function checkGuidance(cards, count) {
+    const allWaiting=(await records(reopened)).filter(row=>row.status==='waiting')
+    const waiting=allWaiting.filter(row=>count===1?row.title==='하위 작업 계획 확인':row.title.startsWith('CLI 격리 편집'))
+    assert.equal(waiting.length,count)
+    await reopened.locator('.decisions').getByText('응답 대기 '+allWaiting.length+'건',{exact:true}).waitFor()
+    const badge=reopened.getByRole('button',{name:'결정사항',exact:true}).locator('.pending')
+    assert.ok(Number(await badge.innerText())>=allWaiting.length)
+    for (const row of waiting) {
+      const card=cards.filter({hasText:row.title})
+      assert.ok(row.reason.trim())
+      assert.ok((await card.innerText()).includes(row.reason.trim()))
+      await card.getByText(/^승인하면/).waitFor()
+      await card.getByText(/^거절하면/).waitFor()
+      await card.getByText(/승인을 추천합니다[.] .+/).waitFor()
+    }
+    const nav=reopened.locator('nav.sidebar')
+    const original=(await nav.locator('button.active').last().innerText()).trim()
+    await nav.getByLabel('새 대화',{exact:true}).click()
+    await cards.first().locator('button').first().waitFor({state:'detached'})
+    await reopened.getByRole('button',{name:'결정사항',exact:true}).click()
+    for (const row of waiting) {
+      const sibling=reopened.locator('.sharedDecision').filter({hasText:row.title})
+      await sibling.getByText(/응답 대기/).waitFor()
+      assert.equal(await sibling.locator('button,p').count(),0)
+      assert.ok(!(await sibling.innerText()).includes(row.reason.trim()))
+      assert.doesNotMatch(await sibling.innerText(),/추천|승인하면|거절하면/)
+    }
+    await nav.getByRole('button',{name:original,exact:true}).click()
+    await reopened.getByRole('button',{name:'결정사항',exact:true}).click()
+    await cards.first().locator('button').first().waitFor()
+  }
+  await checkGuidance(planCard,1)
   const savedPlan = await mkdtemp(join(dir,'plan-copy-'))
   const planDb = new DatabaseSync(join(budgetDir,'moon.sqlite'))
   try { planDb.prepare('VACUUM INTO ?').run(join(savedPlan,'moon.sqlite')) }
@@ -1815,6 +1847,7 @@ esac
   await planCard.getByRole('button',{name:'승인',exact:true}).click()
   const approvals = reopened.locator('.decision').filter({hasText:'CLI 격리 편집'}).filter({hasText:'응답 대기'})
   await approvals.nth(1).waitFor()
+  await checkGuidance(approvals,2)
   assert.equal(editCalls,beforePlan)
   for (const id of ['one','two']) {
     await approvals.filter({hasText:'planned-'+id}).getByRole('button',{name:'거절',exact:true}).click()
