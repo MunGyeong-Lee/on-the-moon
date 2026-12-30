@@ -16,7 +16,24 @@ export function createProjectRepository(db: DatabaseSync) {
     AFTER UPDATE ON project_workspaces
     WHEN OLD.path <> NEW.path OR OLD.identity <> NEW.identity
     BEGIN DELETE FROM project_verification WHERE project = NEW.project; END`)
+  db.exec(`CREATE TABLE IF NOT EXISTS review_consent (
+    project TEXT PRIMARY KEY REFERENCES projects(name) ON DELETE CASCADE,
+    selection TEXT NOT NULL
+  );
+  CREATE TRIGGER IF NOT EXISTS reset_review_consent
+    AFTER UPDATE ON project_workspaces
+    WHEN OLD.path <> NEW.path OR OLD.identity <> NEW.identity
+    BEGIN DELETE FROM review_consent WHERE project = NEW.project; END`)
   return {
+    reviewConsent(project: string) {
+      const row = db.prepare('SELECT selection FROM review_consent WHERE project=?')
+        .get(project) as { selection: string } | undefined
+      return row?.selection
+    },
+    confirmReview(project: string, selection: string) {
+      db.prepare(`INSERT INTO review_consent(project,selection) VALUES(?,?)
+        ON CONFLICT(project) DO UPDATE SET selection=excluded.selection`).run(project, selection)
+    },
     verification(project: string) {
       const row = db.prepare('SELECT settings FROM project_verification WHERE project=?')
         .get(project) as { settings: string } | undefined

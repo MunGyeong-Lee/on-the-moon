@@ -10,6 +10,11 @@ function projectName(args: unknown[]) {
 }
 
 export function registerProjectController(handle: Handle, projects: ReturnType<typeof createProjects>) {
+  handle('workspace:getReviewConsent', async (...args: unknown[]) => projects.getReviewConsent(projectName(args)))
+  handle('workspace:confirmReview', async (...args: unknown[]) => {
+    if (args.length !== 2) throw new Error('검수 모델과 범위를 확인하세요.')
+    return projects.confirmReview(projectName([args[0]]), args[1])
+  })
   handle('workspace:getVerification', async (...args: unknown[]) => projects.getVerification(projectName(args)))
   handle('workspace:saveVerification', async (...args: unknown[]) => {
     if (args.length !== 2) throw new Error('검증 설정을 확인하세요.')
