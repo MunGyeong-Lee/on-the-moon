@@ -176,13 +176,14 @@ it('requires approval, serializes non-Git writes and preserves isolated conflict
     cwd: root, env: { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: '1' }
   })
   try {
-    db.exec("CREATE TABLE projects(name TEXT PRIMARY KEY); INSERT INTO projects VALUES ('p'); CREATE TABLE sessions(id TEXT PRIMARY KEY, project TEXT); INSERT INTO sessions VALUES ('s','p')")
+    db.exec("CREATE TABLE sessions(id TEXT PRIMARY KEY, project TEXT); INSERT INTO sessions VALUES ('s','p')")
     const repo = createExecutionRepository(db)
     repo.save({ ...createRun('m', 'test'), id: context.messageId, sessionId: 's',
       project: 'p', response: 'answer', status: 'completed' })
     const runs = createRuns(repo, { list: () => [{ id: 'm', provider: 'openai' }], run: vi.fn() },
       () => {}, { get: () => ({ id: 's', project: 'p' }) }, { resolve: vi.fn() })
     const projects = createProjects(createProjectRepository(db))
+    projects.ensure('p')
     const resolveWorkspace = vi.spyOn(projects, 'resolveWorkspace')
     const approve = vi.fn(async () => false)
     let active = 0

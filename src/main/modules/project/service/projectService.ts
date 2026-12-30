@@ -42,17 +42,23 @@ export function createProjects(repo: ReturnType<typeof createProjectRepository>)
   const choosing = new Set<string>()
   async function chooseWorkspace(project: string, pick: () => Promise<string | null>,
     confirm: (previous: string, next: string) => Promise<boolean>) {
-    const previous = savedWorkspace(project)
+    const { mainId } = find(project)
+    const previous = repo.workspace(project)
+    const stale = '프로젝트가 삭제되거나 변경되었습니다. 작업 폴더를 다시 선택하세요.'
     if (choosing.has(project)) throw new Error('이미 폴더를 선택하고 있습니다.')
     choosing.add(project)
     try {
       const path = await pick()
+      if (repo.find(project)?.mainId !== mainId) throw new Error(stale)
       if (path === null) return getWorkspace(project)
       const identity = directoryIdentity(path)
-      if (previous && (previous.path !== path || previous.identity !== identity) &&
-          !await confirm(previous.path, path)) return getWorkspace(project)
+      if (previous && (previous.path !== path || previous.identity !== identity)) {
+        const accepted = await confirm(previous.path, path)
+        if (repo.find(project)?.mainId !== mainId) throw new Error(stale)
+        if (!accepted) return getWorkspace(project)
+      }
       if (directoryIdentity(path) !== identity) throw new Error('선택한 폴더가 교체되었습니다.')
-      repo.saveWorkspace(project, path, identity)
+      if (!repo.saveWorkspace(project, mainId, path, identity)) throw new Error(stale)
       return path
     } finally {
       choosing.delete(project)
