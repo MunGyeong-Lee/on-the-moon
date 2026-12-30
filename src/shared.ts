@@ -24,6 +24,8 @@ export type ReviewConsent = {
 
 export type VerificationSettings = { enabled: boolean; file: string; args: string[] }
 
+export type InspectionResult = { revision: string; passed: boolean }
+
 export type ReviewAction = 'apply' | 'discard'
 export interface ChangeReview {
   revision: string
@@ -66,7 +68,7 @@ export interface Moon {
     limit(): Promise<number>
     setLimit(value: number): Promise<void>
     /** Rejects for unknown tasks. A valid review may contain no changes. */
-    inspect(project: string, runId: string, revision: string, expected: string): Promise<boolean>
+    inspect(project: string, runId: string, revision: string, expected: string): Promise<InspectionResult>
     review(project: string, runId: string): Promise<ChangeReview | null>
     finish(project: string, runId: string, revision: string, action: ReviewAction): Promise<void>
   }
