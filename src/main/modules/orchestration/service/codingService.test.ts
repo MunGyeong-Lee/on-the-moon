@@ -27,7 +27,7 @@ const a = { id:'a', prompt:'first', dependsOn:[] }
 const b = { id:'b', prompt:'second', dependsOn:[] }
 const valid = JSON.stringify({tasks:[a,b]})
 
-function setup(db:ReturnType<typeof openStorage>,dir:string,selfDrive:boolean) {
+function setup(db:ReturnType<typeof openStorage>,dir:string,selfDrive:boolean, verify=false) {
   db.exec(`CREATE TABLE projects(name TEXT PRIMARY KEY);
     INSERT INTO projects VALUES ('p');
     CREATE TABLE sessions(id TEXT PRIMARY KEY, project TEXT);
@@ -45,15 +45,15 @@ function setup(db:ReturnType<typeof openStorage>,dir:string,selfDrive:boolean) {
   const generate = vi.fn(async()=>({text:valid,tokens:6}))
   const shutdown = new AbortController()
   const online = vi.fn(()=>true)
-  const coding = createCodingService(runs,{resolveWorkspace:()=>dir},list,{check},{record},decisions,shutdown.signal,generate,undefined,undefined,undefined,online)
+  const coding = createCodingService(runs,{resolveWorkspace:()=>dir},list,{check},{record},decisions,shutdown.signal,generate,undefined,undefined,verify?{settings:()=>null,storageRoot:dir}:undefined,online)
   return {online,coding,record,check,generate,shutdown,decisions,runs,repo,dir}
 }
 
-async function fixture(selfDrive:boolean, test:(ctx:ReturnType<typeof setup>)=>Promise<void>) {
+async function fixture(selfDrive:boolean, test:(ctx:ReturnType<typeof setup>)=>Promise<void>,verify=false) {
   const dir = mkdtempSync(join(tmpdir(),'moon-plan-'))
   const db = openStorage(dir)
   const detach = registerInbox(createInboxRepository(db), () => {})
-  const ctx = setup(db,dir,selfDrive)
+  const ctx = setup(db,dir,selfDrive,verify)
   try { await test(ctx) } finally {
     ctx.shutdown.abort()
     await ctx.coding.drain()
@@ -167,8 +167,10 @@ it.each(['edit','plan'] as const)('manually restores one approved %s without rep
     await expect(coding.resume(session,id)).rejects.toThrow()
   }))
 
-it.each([true,false])('bounds pre-launch retries while an independent edit completes offline (recover=%s)', recover =>
-  fixture(false, async ({coding,decisions,record,online,runs})=>{
+it.each(['recover','limit','offline','permission','budget','shutdown'] as const)(
+  'bounds pre-launch retries while an independent edit completes offline (%s)', scenario =>
+  fixture(false, async ({coding,decisions,record,online,runs,check,shutdown})=>{
+    const recover = scenario === 'recover'
     let connected = false
     online.mockImplementation(()=>connected)
     const attempts: string[] = []
@@ -203,12 +205,29 @@ it.each([true,false])('bounds pre-launch retries while an independent edit compl
       })
       expect([...attempts].sort()).toEqual([a.prompt,b.prompt])
       connected = true
+      if (scenario === 'offline') online.mockReturnValueOnce(true).mockReturnValue(false)
+      if (scenario === 'shutdown') shutdown.abort()
+      if (scenario === 'budget') check.mockReturnValue('limit')
+      if (scenario === 'permission') {
+        // The preset can change while the approved base commit is being checked.
+        vi.mocked(git).mockImplementationOnce(async () => {
+          const policy = decisions.settings('p')
+          decisions.saveSettings('p',{...policy,presets:{...policy.presets,openai:'fullAccess'}})
+          return 'old'
+        })
+      }
       release()
       await result
     } finally {
       release()
       wait.mockReset()
       clock.mockRestore()
+    }
+    if (scenario !== 'limit' && !recover) {
+      expect(attempts.sort()).toEqual([a.prompt,b.prompt])
+      expect(record.mock.calls.some(([row])=>row.attribution.kind==='retry')).toBe(false)
+      if (scenario === 'permission') expect(decisions.settings('p').presets.openai).toBe('fullAccess')
+      return
     }
     expect(attempts.sort()).toEqual([a.prompt,a.prompt,a.prompt,b.prompt])
     expect(runs.list().filter(row=>row.id!=='root').map(row=>row.status).sort())
@@ -217,4 +236,4 @@ it.each([true,false])('bounds pre-launch retries while an independent edit compl
     expect(record.mock.calls.filter(([row])=>row.attribution.kind==='retry').map(([row])=>row.attribution))
       .toEqual(recover?[{requestId:'root',kind:'retry',success:true}]:[])
     expect(decisions.list('s').filter(row=>row.reason==='재시도 한도 도달')).toHaveLength(recover?0:1)
-  }))
+    }, scenario === 'permission'))
