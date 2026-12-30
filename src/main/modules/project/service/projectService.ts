@@ -11,10 +11,11 @@ export function createProjects(repo: ReturnType<typeof createProjectRepository>)
     return row
   }
   function ensure(name: string) {
-    if (typeof name !== 'string' || !name.trim() || name.trim().length > 60)
+    const project = typeof name === 'string' ? name.trim() : ''
+    if (!project || project.length > 60 || /[\x00-\x1f]/.test(project))
       throw new Error('프로젝트 이름을 확인하세요.')
-    repo.insertIfMissing(name.trim(), randomUUID(), randomUUID())
-    return find(name.trim())
+    repo.insertIfMissing(project, randomUUID(), randomUUID())
+    return find(project)
   }
   function savedWorkspace(project: string) {
     find(project)
