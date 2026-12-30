@@ -153,8 +153,16 @@ if ln "${outside}" hard; then exit 5; fi
 ln -s "${outside}" escape
 if cat escape; then exit 9; fi
 if echo changed > escape; then exit 6; fi
-unlink escape`)
-      await runCoding({ ...model, provider }, cwd, 'private', signal)
+unlink escape
+case "$*" in *--json*|*"--output-format json"*) ;; *) exit 19;; esac
+echo '${JSON.stringify({
+  openai: { type:'turn.completed', usage:{input_tokens:3, output_tokens:4} },
+  anthropic: { type:'result', usage:{input_tokens:3, output_tokens:4} },
+  gemini: { stats:{models:{m:{tokens:{total:7}}}} }
+}[provider])}'`)
+      const totals: (number|null)[] = []
+      await runCoding({ ...model, provider }, cwd, 'private', signal, usage => totals.push(usage.tokens))
+      expect(totals).toEqual([7])
       expect(await readFile(join(cwd, 'edited'), 'utf8')).toBe('private')
       expect(await readFile(join(cwd, '.git'), 'utf8')).toBe(marker)
       expect(await readFile(outside, 'utf8')).toBe('protected')

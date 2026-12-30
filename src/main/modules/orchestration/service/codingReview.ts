@@ -138,13 +138,14 @@ export function createInspection(runs: ReturnType<typeof createRuns>, projects: 
         checkEdit()
         reworks.transition(runId,'inspecting','editing')
         const started=Date.now()
+        let editUsage: { tokens: number | null } = { tokens: null }
         let edited=false
         try {
           await runCoding(editor,row.path,'기존 격리 변경이 검수를 통과하지 못했습니다. 아래 작업의 미흡한 부분만 수정하세요.\n'+owner.prompt,
-            AbortSignal.any([signal,AbortSignal.timeout((editor.timeoutSeconds??120)*1000)]))
+            AbortSignal.any([signal,AbortSignal.timeout((editor.timeoutSeconds??120)*1000)]), usage => { editUsage = usage })
           edited=true
         } finally {
-          metrics.record({attribution:{requestId:root,kind:'child',success:edited},callId,project,runId,modelId:editor.id,provider:editor.provider,mode:'cli',createdAt:started,tokens:null,subscriptionUnits:null})
+          metrics.record({attribution:{requestId:root,kind:'child',success:edited},callId,project,runId,modelId:editor.id,provider:editor.provider,mode:'cli',createdAt:started,...editUsage,subscriptionUnits:null})
           budget.check(project,root,'cli')
         }
         checkEdit()

@@ -76,6 +76,7 @@ export function createCodingService(
       const { model, project, prompt } = input
       const signal = AbortSignal.any([input.interruption ?? shutdown, AbortSignal.timeout((model.timeoutSeconds ?? 120) * 1000)])
       let createdAt = Date.now()
+      let editUsage: { tokens: number | null } = { tokens: null }
       let retried = false
       let success = false
       let started = false
@@ -84,7 +85,7 @@ export function createCodingService(
         started = true
         createdAt = Date.now()
         try {
-          await runCoding(model, cwd!, prompt, signal)
+          await runCoding(model, cwd!, prompt, signal, usage => { editUsage = usage })
           success = true
           return null
         } catch (error) {
@@ -138,7 +139,7 @@ export function createCodingService(
       } finally {
         if (started) metrics.record({ attribution:{requestId:input.rootId,kind:retried?'retry':'child',success},
           callId: task.id, project, runId, modelId: model.id, provider: model.provider,
-          createdAt, mode: 'cli', tokens: null, subscriptionUnits: null })
+          createdAt, mode: 'cli', ...editUsage, subscriptionUnits: null })
         budget.check(project, input.rootId, 'cli')
       }
       let outcome = '검증 명령 미설정'
