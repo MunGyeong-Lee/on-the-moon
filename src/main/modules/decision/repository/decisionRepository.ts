@@ -17,6 +17,10 @@ export function createDecisionRepository(db: DatabaseSync) {
   CREATE TABLE IF NOT EXISTS decision_ai_owners (
     requestId TEXT PRIMARY KEY REFERENCES decision_continuations(requestId), ownerKey TEXT NOT NULL UNIQUE
   );
+  CREATE TABLE IF NOT EXISTS decision_coding_owners (
+    requestId TEXT PRIMARY KEY REFERENCES decision_continuations(requestId),
+    payload TEXT NOT NULL, digest TEXT NOT NULL
+  );
   CREATE INDEX IF NOT EXISTS decisions_by_session ON decisions(sessionId,requestId)`)
 
   function records(sessionId: string, requestId?: string): DecisionRecord[] {
@@ -43,7 +47,8 @@ export function createDecisionRepository(db: DatabaseSync) {
       db.prepare(`INSERT INTO decision_settings(project,settings) VALUES (?,?)
         ON CONFLICT(project) DO UPDATE SET settings=excluded.settings`).run(project, JSON.stringify(settings))
     },
-    insert(requestId: string, records: DecisionRecord[], fingerprint?: string, aiOwner?: string) {
+    insert(requestId: string, records: DecisionRecord[], fingerprint?: string, aiOwner?: string,
+      coding?: { payload: string; digest: string }) {
       const insert = db.prepare(`INSERT INTO decisions
         (id,sessionId,requestId,kind,status,title,reason,modelId,createdAt) VALUES (?,?,?,?,?,?,?,?,?)`)
       db.exec('SAVEPOINT receive_decision')
@@ -56,11 +61,22 @@ export function createDecisionRepository(db: DatabaseSync) {
           .run(requestId, fingerprint)
         if (fingerprint && aiOwner)
           db.prepare('INSERT INTO decision_ai_owners(requestId,ownerKey) VALUES (?,?)').run(requestId, aiOwner)
+        if (fingerprint && coding)
+          db.prepare('INSERT INTO decision_coding_owners(requestId,payload,digest) VALUES (?,?,?)')
+            .run(requestId, coding.payload, coding.digest)
         db.exec('RELEASE receive_decision')
       } catch (error) {
         db.exec('ROLLBACK TO receive_decision; RELEASE receive_decision')
         throw error
       }
+    },
+    pendingCoding(sessionId: string, requestId: string) {
+      return db.prepare(`SELECT o.payload,o.digest,c.fingerprint,d.kind,d.modelId
+        FROM decision_coding_owners o JOIN decision_continuations c ON c.requestId=o.requestId
+        JOIN decisions d ON d.id=o.requestId AND d.requestId=o.requestId
+        WHERE d.sessionId=? AND o.requestId=? AND c.claimed=0 AND d.status='approved'
+        AND NOT EXISTS (SELECT 1 FROM decisions WHERE requestId=o.requestId AND id<>o.requestId)
+        AND NOT EXISTS (SELECT 1 FROM decision_ai_owners WHERE requestId=o.requestId)`).get(sessionId, requestId)
     },
     aiOwner(sessionId: string, requestId: string) {
       const row = db.prepare(`SELECT o.ownerKey FROM decision_ai_owners o
