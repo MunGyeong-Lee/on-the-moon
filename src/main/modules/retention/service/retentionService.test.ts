@@ -101,9 +101,15 @@ it.each(['metrics', 'all'] as const)('reopens and deletes only A with scope %s',
   expect(calls).toMatchObject([{ tokens: 42, responseMs: 12 }])
   createRetention(db).remove({ project: 'A', sessionId: 'A', scope })
   db.close()
-  expect(initialize().period(period)).toEqual(scope === 'metrics' ? calls : [])
+  const reopened = initialize()
+  expect(reopened.period(period)).toEqual([])
+  expect(reopened.period({...period,archiveId:'mainA'})).toEqual(scope === 'metrics' ? calls : [])
   const after = snapshot()
   for (const [table, rows] of Object.entries(before)) {
+    if (table === 'metric_archives') {
+      expect(after[table]).toEqual(scope === 'metrics' ? [{call_id:'A',archive_id:'mainA',legacy:0}] : [])
+      continue
+    }
     const keep = scope === 'metrics' && ['call_usage','call_details','trend_receipts','budget_corrections'].includes(table)
     const expected = keep ? rows : rows.filter(row => !Object.values(row).some(value =>
       value === 'A' || value === 'codeA' || (typeof value === 'string' && value.includes('"A"'))))
@@ -264,4 +270,47 @@ it.each(['sourceId', 'id'])('keeps active work when a later turn lacks registrat
   turn('later', 'original', 'held')
   db.prepare("UPDATE runs SET snapshot=json_remove(snapshot, ?) WHERE id='later'").run('$.registration.' + field)
   expect(() => createRetention(db).remove({ project: 'A', sessionId: 'A', scope: 'metrics' })).toThrow('진행 중')
+})
+
+it('keeps two retained generations out of a replacement and its full deletion', () => {
+  db.exec('DELETE FROM budget_limits')
+  const query = {project:'A',from:0,to:10}
+  for (const [sessionId,scope] of [['A','metrics'],['second','metrics'],['third','all']] as const) {
+    const metrics = createMetricsRepository(db)
+    if (sessionId !== 'A') {
+      db.prepare("INSERT INTO projects VALUES('A',?,?)").run(sessionId,sessionId+'queue')
+      db.prepare("INSERT INTO sessions VALUES(?,'A')").run(sessionId)
+      expect(metrics.period(query)).toEqual([])
+      const budget = createBudget(db,metrics)
+      for (const project of [null,'A']) budget.save({project,period:'day',unit:'tokens',amount:1,enabled:true})
+      expect(budget.summary('A','next',3).find(x=>x.limit.project==='A')?.used).toBe(0)
+      metrics.insert({callId:sessionId,project:'A',runId:'A',modelId:'m',provider:'openai',
+        createdAt:2,tokens:7,mode:'cli',subscriptionUnits:null})
+      expect(metrics.missing(query)).toEqual([sessionId])
+    }
+    createRetention(db).remove({project:'A',sessionId,scope})
+    db.close()
+    initialize()
+  }
+  const metrics = createMetricsRepository(db)
+  expect(metrics.archives().map(x=>x.id)).toEqual(['mainA','second'])
+  expect(metrics.period({...query,archiveId:'mainA'})).toMatchObject([{tokens:42}])
+  expect(metrics.period({...query,archiveId:'second'})).toMatchObject([{tokens:7}])
+  expect(createBudget(db,metrics).summary('B','next',3)[0].used).toBe(91)
+  expect(metrics.missing(query)).toEqual([])
+})
+
+it('preserves untraceable legacy calls individually without adopting or deleting them', () => {
+  db.exec(`DROP TABLE metric_archives;
+    INSERT INTO call_usage SELECT 'lost1',project,'unknown',model_id,provider,created_at,tokens,mode,NULL,NULL FROM call_usage WHERE project='A';
+    INSERT INTO call_usage SELECT 'lost2','deleted','unknown',model_id,provider,created_at,tokens,mode,NULL,NULL FROM call_usage WHERE call_id='A'`)
+  db.close()
+  const metrics = initialize()
+  const archives = metrics.archives()
+  expect(archives).toHaveLength(2)
+  expect(archives.every(x=>x.legacy)).toBe(true)
+  expect(metrics.period({project:'A',from:0,to:2})).toMatchObject([{callId:'A'}])
+  createRetention(db).remove({project:'A',sessionId:'A',scope:'all'})
+  db.close()
+  expect(initialize().archives()).toEqual(archives)
 })
