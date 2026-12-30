@@ -39,6 +39,7 @@ try {
   const calls = command => readFile(join(dir, command + '.calls'), 'utf8')
   const token = randomUUID()
   const commands = ['codex', 'claude', 'gemini']
+  let inspectionReply='PASS'
   let editCalls = 0
   const proposal = {tasks:['one','two'].map(id=>({id,prompt:'planned-'+id,dependsOn:[]}))}
   // Only the test runner touches the recording files, even during a held call.
@@ -67,7 +68,7 @@ try {
         if (input.startsWith('요청을 실행하거나 파일을 변경하지 말고')) return socket.end(JSON.stringify(proposal))
         const context = input.startsWith('한 번의 응답으로') ? JSON.parse(input.split('\n').at(-1)) : null
         await writeFile(base + '.stdin', context?.prompt ?? input)
-        if (input.startsWith('다음 자료만 읽고 검수하세요.')) return socket.end('PASS')
+        if (input.startsWith('다음 자료만 읽고 검수하세요.')) return socket.end(inspectionReply)
         if (context?.prompt.endsWith('세션 인증은 어떻게 동작해?')) return socket.end(JSON.stringify({kind:'answer',answer:'설명'}))
         if (context?.prompt.endsWith('로그인 화면을 세션 인증으로 구현해줘.')) return socket.end(JSON.stringify({kind:'create',answer:'구현 요청',prompt:'세션 인증 로그인'}))
         if (context?.prompt.endsWith('설계만 정하자. 구현은 나중에.')) return socket.end(JSON.stringify({kind:'design',answer:'설계 기록'}))
@@ -101,7 +102,12 @@ case "$*" in
     recorded=$(printf '%s\\0' '${token}' '${command}' workspace-write '' | /usr/bin/nc -n 127.0.0.1 ${server.address().port})
     test "$recorded" = recorded || exit 16
     test -f .git || exit 14
-    test ! -e reviewed.txt || exit 17
+    if test -e reviewed.txt; then
+      case "$(/bin/cat)" in
+        기존*검수를*) echo reworked >> reviewed.txt; exit 0 ;;
+        *) exit 17 ;;
+      esac
+    fi
     /bin/cat > reviewed.txt || exit 15
     echo predecessor-output
     if [ "$(/bin/cat reviewed.txt)" = planned-failure ]; then exit 18; fi
@@ -1504,6 +1510,28 @@ esac
   assert.match((await cliInput()),/한도 해제 후 단일 재개/)
   assert.equal(await cliCalls(),reviewCount+2)
   await preset('fullAccess')
+  const inspectAgain=async id=>{
+    const v=await budgetPage.evaluate(args=>window.moon.orchestration.review(...args),[projectName,id])
+    return budgetPage.evaluate(args=>window.moon.orchestration.inspect(...args),[projectName,id,v.revision,JSON.stringify(storedScope)])
+  }
+  const editsBeforeReview=editCalls
+  inspectionReply='UNKNOWN'
+  await assert.rejects(inspectAgain(child.id),/불명확/)
+  await assert.rejects(inspectAgain(child.id),/재작업 상태/)
+  assert.equal(editCalls,editsBeforeReview)
+  inspectionReply='FAIL'
+  await verification(true)
+  const exhausted=assert.rejects(inspectAgain(extra.id),/재작업 한도 도달/)
+  await delay(100)
+  await assert.rejects(inspectAgain(extra.id),/검수 중/)
+  await exhausted
+  await verification(false)
+  await assert.rejects(inspectAgain(extra.id),/재작업 상태/)
+  assert.equal(editCalls,editsBeforeReview+2)
+  assert.equal(await cliCalls(),reviewCount+6)
+  await reviewButton('결정사항')
+  await budgetPage.locator('.decision').filter({hasText:'재작업 한도 도달'}).waitFor()
+  inspectionReply='PASS'
   const discardArgs = [projectName,extra.id]
   const second = await budgetPage.evaluate(args=>window.moon.orchestration.review(...args),discardArgs)
   await budgetPage.evaluate(args=>window.moon.orchestration.finish(...args),[...discardArgs,second.revision,'discard'])
