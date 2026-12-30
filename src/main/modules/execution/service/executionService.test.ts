@@ -538,7 +538,10 @@ it('rejects a retired model before queueing and preserves unknown CLI usage', as
   const request = vi.fn()
   vi.stubGlobal('fetch', request)
   executeCli.mockImplementationOnce((_command, _args, _options, done) => {
-    done(null, 'cli answer')
+    done(null, [
+      {type:'item.completed',item:{type:'agent_message',text:'cli answer'}},
+      {type:'turn.completed'}
+    ].map(event => JSON.stringify(event)).join('\n'))
     return {}
   })
   const metrics = createMetrics(createMetricsRepository(db))

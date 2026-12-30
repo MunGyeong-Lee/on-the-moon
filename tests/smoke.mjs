@@ -82,21 +82,45 @@ try {
         const base = join(dir, command)
         await appendFile(base + '.calls', args + '\n')
         if (args === '--version') return socket.end('mock-version\n')
-        if (input.startsWith('요청을 실행하거나 파일을 변경하지 말고')) return socket.end(JSON.stringify(proposal))
+        const reported = args.split(' ').includes('usage-reported')
+        const zero = args.split(' ').includes('usage-zero')
+        function reply(text) {
+          if (command === 'codex') {
+            assert.match(args, /^exec --json --ephemeral --skip-git-repo-check --sandbox read-only -m /)
+            const usage = reported ? {input_tokens:7,cached_input_tokens:3,output_tokens:4}
+              : zero ? {input_tokens:0,cached_input_tokens:0,output_tokens:0} : undefined
+            return socket.end([
+              {type:'turn.started'},
+              {type:'item.completed',item:{id:'item_0',type:'agent_message',text}},
+              {type:'turn.completed',usage}
+            ].map(event=>JSON.stringify(event)).join('\n')+'\n')
+          }
+          if (command === 'claude') {
+            assert.match(args, /^-p --output-format json --no-session-persistence --tools  --model /)
+            const usage = reported ? {input_tokens:4,cache_read_input_tokens:3,cache_creation_input_tokens:2,output_tokens:4}
+              : zero ? {input_tokens:0,output_tokens:0} : undefined
+            return socket.end(JSON.stringify({type:'result',subtype:'success',is_error:false,result:text,usage}))
+          }
+          assert.match(args, /^--output-format json --approval-mode plan -m /)
+          const model = args.match(/-m (\S+)/)[1]
+          const stats = reported || zero ? {models:{[model]:{tokens:{total:reported ? 17 : 0}}}} : undefined
+          return socket.end(JSON.stringify({response:text,stats}))
+        }
+        if (input.startsWith('요청을 실행하거나 파일을 변경하지 말고')) return reply(JSON.stringify(proposal))
         const context = input.startsWith('한 번의 응답으로') ? JSON.parse(input.split('\n').at(-1)) : null
         await writeFile(base + '.stdin', context?.prompt ?? input)
-        if (input.startsWith('다음 자료만 읽고 검수하세요.')) return socket.end(typeof inspectionReply==='function' ? await inspectionReply(input) : inspectionReply)
-        if (context?.prompt.includes('로그인 변경 ')) return socket.end(JSON.stringify({kind:'change',answer:'변경',targetId:context.tasks.find(t=>t.status==='review')?.id,prompt:context.prompt.split('로그인 변경 ').at(-1)}))
-        if (context?.prompt.endsWith('세션 인증은 어떻게 동작해?')) return socket.end(JSON.stringify({kind:'answer',answer:'설명'}))
-        if (context?.prompt.endsWith('로그인 화면을 세션 인증으로 구현해줘.')) return socket.end(JSON.stringify({kind:'create',answer:'구현 요청',prompt:'세션 인증 로그인'}))
-        if (context?.prompt.endsWith('설계만 정하자. 구현은 나중에.')) return socket.end(JSON.stringify({kind:'design',answer:'설계 기록'}))
-        if (context?.prompt.endsWith('방식을 정해 로그인 구현')) return socket.end(JSON.stringify({kind:'wait',answer:'방식 확인',prompt:'로그인 방식 미정'}))
-        if (context?.prompt.endsWith('세션으로 하자')) return socket.end(JSON.stringify({kind:'resume',answer:'방식 확정',targetId:context.tasks.find(t=>t.status==='waiting')?.id,prompt:'세션으로 로그인'}))
-        if (context?.prompt.endsWith('잘못된 구조')) return socket.end('{"kind":"create"}')
+        if (input.startsWith('다음 자료만 읽고 검수하세요.')) return reply(typeof inspectionReply==='function' ? await inspectionReply(input) : inspectionReply)
+        if (context?.prompt.includes('로그인 변경 ')) return reply(JSON.stringify({kind:'change',answer:'변경',targetId:context.tasks.find(t=>t.status==='review')?.id,prompt:context.prompt.split('로그인 변경 ').at(-1)}))
+        if (context?.prompt.endsWith('세션 인증은 어떻게 동작해?')) return reply(JSON.stringify({kind:'answer',answer:'설명'}))
+        if (context?.prompt.endsWith('로그인 화면을 세션 인증으로 구현해줘.')) return reply(JSON.stringify({kind:'create',answer:'구현 요청',prompt:'세션 인증 로그인'}))
+        if (context?.prompt.endsWith('설계만 정하자. 구현은 나중에.')) return reply(JSON.stringify({kind:'design',answer:'설계 기록'}))
+        if (context?.prompt.endsWith('방식을 정해 로그인 구현')) return reply(JSON.stringify({kind:'wait',answer:'방식 확인',prompt:'로그인 방식 미정'}))
+        if (context?.prompt.endsWith('세션으로 하자')) return reply(JSON.stringify({kind:'resume',answer:'방식 확정',targetId:context.tasks.find(t=>t.status==='waiting')?.id,prompt:'세션으로 로그인'}))
+        if (context?.prompt.endsWith('잘못된 구조')) return reply('{"kind":"create"}')
         if (existsSync(base + '.hold')) {
           for (let i = 0; i < 100 && !socket.destroyed && existsSync(base + '.hold'); i++) await delay(100)
         } else await delay(600)
-        socket.end(command === 'claude' ? 'Claude mock' :
+        reply(command === 'claude' ? 'Claude mock' :
           command === 'codex' && args.includes('gpt-5.4') ? 'second-response\n' : 'mock-response\n')
       }
       respond().catch(error => {
@@ -137,6 +161,7 @@ esac
   printf '\\0'
 } | /usr/bin/nc -n 127.0.0.1 ${server.address().port}
 `, { mode: 0o700 })
+  const originalCodex = await readFile(join(dir,'codex'))
   {
     const home=join(dir,'empty-start')
     const file=join(home,'moon.sqlite')
@@ -2536,6 +2561,60 @@ esac
       assert.match(review.changes.find(change=>change.path==='continued.txt').diff,/planned-one/)
     } finally { ledger.close() }
   } finally { inspection.close() }
+  }
+  await app.close()
+  {
+    await writeFile(join(dir,'codex'),originalCodex)
+    const home = join(dir,'reported-usage')
+    const view = await openLegacy(home)
+    const project = '내 프로젝트'
+    const totals = page => page.evaluate(async project =>
+      (await window.moon.dashboard({project,from:0,to:Date.now()+1})).totals,project)
+    let used = 0, count = 0, lastModel
+    const db = new DatabaseSync(join(home,'moon.sqlite'),{readOnly:true})
+    try {
+      for (const [provider,positive] of [['openai',11],['anthropic',13],['gemini',17]]) {
+        for (const tokens of [0,positive]) {
+          const model = tokens ? 'usage-reported' : 'usage-zero'
+          const saved = await view.evaluate(input=>window.moon.saveModel(input),
+            {provider,mode:'cli',model,temperature:0.5,maxTokens:200})
+          lastModel = saved.id
+          const id = await view.evaluate(id=>window.moon.startRun(id,'사용량 확인'),saved.id)
+          let run
+          for (let attempt=0;attempt<120;attempt++) {
+            run = await view.evaluate(async id=>(await window.moon.listRuns()).find(run=>run.id===id),id)
+            if (run.status==='completed' || run.status==='failed') break
+            await delay(50)
+          }
+          assert.equal(run.status,'completed')
+          assert.equal(run.steps.find(step=>step.name==='모델 호출').tokens,tokens)
+          await view.locator('aside summary').filter({hasText:'모델 호출'}).first()
+            .getByText(new RegExp('^'+tokens+' 토큰 · 소요')).waitFor()
+          const rows = db.prepare('SELECT provider,tokens FROM call_usage WHERE run_id=?').all(id)
+          assert.deepEqual(rows.map(row=>[row.provider,row.tokens]),[[provider,tokens]])
+          used += tokens
+          count++
+          const current = await totals(view)
+          assert.equal(current.tokens,used)
+          assert.equal(current.calls,count)
+        }
+      }
+    } finally { db.close() }
+    await view.evaluate(limit=>window.moon.budget.save(limit),
+      {project,period:'day',unit:'tokens',enabled:true,amount:used,thresholds:[65,100]})
+    await app.close()
+    const restored = await open(home)
+    assert.equal((await totals(restored)).tokens,used)
+    const before = await calls('gemini')
+    await restored.evaluate(()=>{
+      window.alertsSeen = []
+      window.moon.budget.onAlert(alert=>window.alertsSeen.push(alert))
+    })
+    await restored.evaluate(id=>window.moon.startRun(id,'한도 확인'),lastModel)
+    await restored.waitForFunction(used=>window.alertsSeen.some(alert=>
+      alert.limit.unit==='tokens' && alert.used===used && alert.threshold===100),used)
+    assert.equal(await calls('gemini'),before)
+    assert.equal((await totals(restored)).calls,count)
   }
   assert.deepEqual(errors, [])
   console.log('Electron smoke passed')

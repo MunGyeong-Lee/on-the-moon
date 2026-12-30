@@ -30,7 +30,7 @@ export function createProviders(
     const row = lookup(id)
     validateRequest(row, prompt, effort)
     return withTimeout(row, signal, async (m, bounded) => {
-      const result = { text: await cli(m, prompt, bounded, effort), tokens: null }
+      const result = await cli(m, prompt, bounded, effort)
       if (!result.text.trim()) throw new Error()
       return result
     })
