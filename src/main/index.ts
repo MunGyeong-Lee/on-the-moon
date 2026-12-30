@@ -1,3 +1,4 @@
+import { registerMetricsController } from './modules/metrics/controller/metricsController'
 import { stopCliCalls } from './infrastructure/llm/cli'
 import { createCodingService } from './modules/orchestration/service/codingService'
 import { createReviewRepository } from './modules/orchestration/repository/reviewRepository'
@@ -116,6 +117,7 @@ else {
       })
     })
     const handle = createHandle(win)
+    registerMetricsController(handle, metrics)
     registerProjectController(handle, projects)
     registerStorage(handle, createAppState(db))
     registerConversationController(handle, sessions, changed)
