@@ -42,6 +42,8 @@ export interface Moon {
    setAutoCompress(session:ContextSession,enabled:boolean):Promise<ContextState>
  }
   orchestration: {
+    resumable(sessionId:string):Promise<string[]>
+    resume(sessionId:string,id:string):Promise<void>
     pendingReports(project: string): Promise<InboxReport[]>
     markProcessed(project: string, id: number): Promise<boolean>
     onReport(callback: (id: number) => void): () => void

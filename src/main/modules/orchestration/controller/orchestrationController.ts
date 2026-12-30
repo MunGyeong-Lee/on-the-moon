@@ -17,11 +17,15 @@ function token(value: unknown, field: string): string {
 
 export function registerOrchestrationController(handle: Handle, runs: ReviewService,
   edit: {
+    resumable(sessionId:string):string[]
+    resume(sessionId:string,id:string):Promise<void>
     plan(project: string, rootId: string): Promise<void>
     request(project: string, rootId: string): Promise<void>
     pendingReports(project: string): InboxReport[]
     markProcessed(project: string, id: number): boolean
   }) {
+  handle('orchestration:resumable',(session:unknown)=>edit.resumable(token(session,'세션')))
+  handle('orchestration:resume',(session:unknown,id:unknown)=>edit.resume(token(session,'세션'),token(id,'승인')))
   handle('orchestration:pendingReports', (project: unknown) =>
     edit.pendingReports(token(project, '프로젝트')))
   handle('orchestration:markProcessed', (project: unknown, id: unknown) => {
