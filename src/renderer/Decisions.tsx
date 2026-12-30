@@ -71,7 +71,7 @@ function Settings({project,models,provider}:{project:string;models:Model[];provi
     <fieldset disabled={saving}>
       <legend>{project}</legend>
       <label><input type="checkbox" checked={value.selfDrive} onChange={event=>change({...value,selfDrive:event.target.checked})}/> Self Drive</label>
-      <small>OFF에서는 AI가 결정할 때마다 질문합니다. ON에서는 허용 모델 중 요구 난이도를 충족하는 최저 예상 비용 모델을 선택합니다. 능력이나 가격 정보가 부족한 모델은 제외합니다.</small>
+      <small>OFF에서는 AI가 결정할 때마다 질문합니다. ON에서는 역할, 세션, 에이전트 기본 설정 순으로 모델을 정합니다. 지정한 모델이 없을 때만 다음 설정을 확인합니다. 이 프로젝트에서 허용한 모델만 실행합니다.</small>
       <strong>허용 모델</strong>
       {allowed.length!==value.allowedModelIds.length && <p role="status">사용할 수 없는 연결이 있습니다. 허용할 CLI 모델을 다시 선택하세요.</p>}
       {models.map(model=><label key={model.id}><input type="checkbox" checked={allowed.includes(model.id)}

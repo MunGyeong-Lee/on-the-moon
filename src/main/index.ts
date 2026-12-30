@@ -95,7 +95,7 @@ else {
       workspace: project => projects.resolveWorkspace(project, '.')
     }, true, context)
     const shutdown = new AbortController()
-    const edit = createCodingService(runs, projects, providers.list, budget, metrics, decisions, shutdown.signal, providers.run, undefined, undefined,
+    const edit = createCodingService(runs, projects, providers.list, budget, metrics, decisions, shutdown.signal, providers.run, undefined,
       { settings:projects.getVerification, storageRoot:join(app.getPath('userData'), 'isolated-work') }, () => net.isOnline())
     const inspection = createInspection(runs,projects,providers,decisions,budget,metrics,shutdown.signal,reworks)
     runs.connectTasks(edit.dispatch)

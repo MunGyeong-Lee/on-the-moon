@@ -27,7 +27,6 @@ export function createCodingService(
   models: () => Model[], budget: Pick<ReturnType<typeof createBudget>, 'check'>, metrics: Pick<ReturnType<typeof createMetrics>, 'record'>,
   decisions: DecisionStore, shutdown: AbortSignal,
   generate?: (modelId: string, prompt: string, signal: AbortSignal) => Promise<{ text: string; breakdown?: TokenBreakdown; tokens: number | null }>,
-  _reserved?: undefined,
   reviewSetup?: (runId:string) => ReviewSetup | undefined,
   verification?: {settings: ReturnType<typeof createProjects>['getVerification']; storageRoot:string},
   online: () => boolean = () => false
@@ -359,6 +358,12 @@ export function createCodingService(
       try {
         const states = await queue.enqueue({ project, sessionId, messageId:rootId, tasks })
         const failed = tasks.find(task => states.get(task.id) !== 'completed')
+        if (failed && registration && !failures.has(failed.id)) {
+          const current = models().find(item => item.id === model.id)
+          if (!current || current.mode !== 'cli' || current.model !== model.model || current.provider !== model.provider ||
+              (request.automatic && !decisions.settings(project).allowedModelIds.includes(model.id)))
+            throw new Error('설정 모델과 프로젝트 허용 목록을 확인하세요.')
+        }
         if (failed) throw new Error(failures.get(failed.id) ?? '편집을 중단했습니다. Git 루트, 격리 환경과 예산을 확인하세요.')
       } finally {
         for (const {id} of tasks) {

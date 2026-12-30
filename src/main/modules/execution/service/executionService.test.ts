@@ -649,8 +649,7 @@ it.each([false, true])('holds FIFO at exactly 100 percent and resumes once with 
   const limit = { project: 'A', period: 'day', unit: 'tokens', enabled: true, amount: 100 } as const
   budget.save(limit)
   const send = (text: string) => selfDrive
-    ? queue.startAi('a', text, 'home', {kind:'model', requiredDifficulty:1,
-        recommendations:[{modelId:'a', capability:1, cost:0}]}).runId!
+    ? queue.startAi('a', text, 'home', {kind:'model'}).runId!
     : queue.start('a', text)
   try {
     send('first')

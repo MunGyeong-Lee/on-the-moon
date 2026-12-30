@@ -9,8 +9,6 @@ export type ProjectPolicy = {
 export type DecisionRequest = {
   kind: 'decision' | 'model' | 'execution'
   action?: 'tool' | 'file' | 'edit' | 'command'
-  requiredDifficulty?: number
-  recommendations?: readonly { modelId: string; capability?: number; cost?: number }[]
   reason?: string
 }
 export type DecisionResult = {
