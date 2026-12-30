@@ -28,6 +28,7 @@ import { registerBudgetController } from './modules/budget/controller/budgetCont
 import { createMetrics } from './modules/metrics/service/metricsService'
 import { createMetricsRepository } from './modules/metrics/repository/metricsRepository'
 import { registerExecutionController } from './modules/execution/controller/executionController'
+import { createInspection } from './modules/orchestration/service/codingReview'
 import { registerOrchestrationController } from './modules/orchestration/controller/orchestrationController'
 
 import { createDecisionStore } from './modules/decision/service/decisionService'
@@ -90,6 +91,7 @@ else {
     const shutdown = new AbortController()
     const edit = createCodingService(runs, projects, providers.list, budget, metrics, decisions, shutdown.signal, providers.run, undefined, undefined,
       { settings:projects.getVerification, storageRoot:join(app.getPath('userData'), 'isolated-work') })
+    const inspection = createInspection(runs,projects,providers,decisions,budget,metrics,shutdown.signal)
     runs.connectTasks(edit.dispatch)
     let drained = false
     app.on('before-quit', event => {
@@ -102,7 +104,7 @@ else {
       try { runs.close() } catch {
         dialog.showErrorBox('종료 중 저장 실패', '일부 실행의 중단 상태를 저장하지 못했습니다.')
       }
-      void Promise.allSettled([edit.drain(), cliStopped]).then(() => {
+      void Promise.allSettled([inspection.drain(), edit.drain(), cliStopped]).then(() => {
         try { db.close() } catch {
           dialog.showErrorBox('종료 중 오류', '데이터베이스를 정상적으로 닫지 못했습니다.')
         }
@@ -119,7 +121,7 @@ else {
     registerDecisionController(handle, decisions, changed)
     registerExecutionController(handle, runs)
     registerContextController(handle, context, sessions, runs)
-    registerOrchestrationController(handle, runs, edit)
+    registerOrchestrationController(handle, runs, edit, inspection.request)
     function originalTask(project: string | null, id: string) {
       if (!id) return id
       const run = runs.list().find(candidate => candidate.id === id)

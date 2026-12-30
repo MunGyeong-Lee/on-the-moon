@@ -23,7 +23,9 @@ export function registerOrchestrationController(handle: Handle, runs: ReviewServ
     request(project: string, rootId: string): Promise<void>
     pendingReports(project: string): InboxReport[]
     markProcessed(project: string, id: number): boolean
-  }) {
+  }, inspect: (project:string, runId:string, revision:string, expected:string) => Promise<boolean>) {
+  handle('orchestration:inspect', (project:unknown, id:unknown, revision:unknown, expected:unknown) =>
+    inspect(token(project,'프로젝트'),token(id,'실행'),token(revision,'버전'),token(expected,'검수 설정')))
   handle('orchestration:resumable',(session:unknown)=>edit.resumable(token(session,'세션')))
   handle('orchestration:resume',(session:unknown,id:unknown)=>edit.resume(token(session,'세션'),token(id,'승인')))
   handle('orchestration:pendingReports', (project: unknown) =>
