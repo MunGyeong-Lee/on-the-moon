@@ -174,10 +174,11 @@ it.each(['recover','limit','offline','permission','budget','shutdown'] as const)
     let connected = false
     online.mockImplementation(()=>connected)
     const attempts: string[] = []
-    vi.mocked(runCoding).mockReset().mockImplementation(async (_model,_cwd,prompt)=>{
+    vi.mocked(runCoding).mockReset().mockImplementation(async (_model,_cwd,prompt,_signal,report)=>{
       attempts.push(prompt)
       if (prompt===a.prompt && (!recover || attempts.filter(p=>p===a.prompt).length<3))
         throw Object.assign(new Error('temporary'),{code:'SPAWN_NOT_STARTED'})
+      report?.({ tokens: prompt === a.prompt ? 43 : 0 })
     })
     const job = coding.plan('p','root')
     const result = recover ? job : expect(job).rejects.toThrow('CLI 편집 실패')
@@ -233,6 +234,8 @@ it.each(['recover','limit','offline','permission','budget','shutdown'] as const)
     expect(runs.list().filter(row=>row.id!=='root').map(row=>row.status).sort())
       .toEqual(['completed',recover?'completed':'failed'])
     expect(record).toHaveBeenCalledTimes(recover?3:2)
+    expect(record.mock.calls.filter(([row]) => row.tokens === 43)).toHaveLength(recover ? 1 : 0)
+    expect(record.mock.calls.some(([row]) => row.tokens === 0 && row.attribution.kind === 'child')).toBe(true)
     expect(record.mock.calls.filter(([row])=>row.attribution.kind==='retry').map(([row])=>row.attribution))
       .toEqual(recover?[{requestId:'root',kind:'retry',success:true}]:[])
     expect(decisions.list('s').filter(row=>row.reason==='재시도 한도 도달')).toHaveLength(recover?0:1)

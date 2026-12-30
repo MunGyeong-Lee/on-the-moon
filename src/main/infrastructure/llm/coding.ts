@@ -1,3 +1,4 @@
+import { parseCli } from './usage'
 import { spawn } from 'node:child_process'
 import { access, constants, lstat, readFile, readdir, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -156,13 +157,14 @@ export function executeCli(file: string, args: string[],
   return child
 }
 
-export async function runCoding(model: Model, cwd: string, prompt: string, signal: AbortSignal): Promise<void> {
+export async function runCoding(model: Model, cwd: string, prompt: string, signal: AbortSignal,
+  report?: (usage: Omit<ReturnType<typeof parseCli>, 'text'>) => void): Promise<void> {
   signal.throwIfAborted()
   const name = model.model
   const commands = {
-    openai: ['codex', 'exec', '--ephemeral', '--sandbox', 'workspace-write', '-m', name, '-'],
-    anthropic: ['claude', '-p', '--no-session-persistence', '--tools', 'Read,Edit,Write', '--model', name],
-    gemini: ['gemini', '--approval-mode', 'default', '-m', name, '-p', 'Follow the request on stdin.']
+    openai: ['codex', 'exec', '--json', '--ephemeral', '--sandbox', 'workspace-write', '-m', name, '-'],
+    anthropic: ['claude', '-p', '--output-format', 'json', '--no-session-persistence', '--tools', 'Read,Edit,Write', '--model', name],
+    gemini: ['gemini', '--output-format', 'json', '--approval-mode', 'default', '-m', name, '-p', 'Follow the request on stdin.']
   }
   if (process.platform !== 'darwin' || model.mode !== 'cli' || !Object.hasOwn(commands, model.provider) ||
       !name.trim() || name.startsWith('-')) throw new Error('지원하지 않는 편집 요청입니다.')
@@ -171,9 +173,12 @@ export async function runCoding(model: Model, cwd: string, prompt: string, signa
   const [command, ...options] = commands[model.provider]
   const launch = await sandbox(command, cwd)
   signal.throwIfAborted()
+  const chunks: Buffer[] = []
+  let bytes = 0
+  const limit = 4 * 1024 * 1024
   await new Promise<void>((resolve, reject) => {
     const child = spawn(launch.file, [...launch.args, ...options], {
-      cwd, detached: true, env: launch.env, stdio: ['pipe', 'ignore', 'ignore']
+      cwd, detached: true, env: launch.env, stdio: ['pipe', 'pipe', 'ignore']
     })
     const failure = new Error(launch.failureHint ?? '격리된 CLI 편집에 실패했습니다.')
     const stop = superviseGroup(child, signal)
@@ -187,9 +192,23 @@ export async function runCoding(model: Model, cwd: string, prompt: string, signa
       else if (code === 0 && child.stdin) resolve()
       else reject(failure)
     })
+    // Keep draining after overflow. An edit may already have changed files.
+    child.stdout?.on('error', () => { bytes = limit + 1 })
+    child.stdout?.on('data', (chunk: Buffer) => {
+      bytes += chunk.length
+      if (bytes <= limit) chunks.push(chunk)
+    })
     child.stdin?.on('error', stop)
     child.stdin?.end(prompt)
   })
+  if (report && bytes <= limit) {
+    try {
+      const { tokens, breakdown } = parseCli(model.provider, Buffer.concat(chunks).toString('utf8'))
+      report({ tokens, breakdown })
+    } catch {
+      // Missing telemetry must never trigger another edit.
+    }
+  }
   await validate(cwd)
   signal.throwIfAborted()
 }

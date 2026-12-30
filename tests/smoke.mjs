@@ -146,7 +146,7 @@ case "$*" in
     test -f .git || exit 14
     if test -e reviewed.txt; then
       case "$(/bin/cat)" in
-        기존*검수를*) echo reworked >> reviewed.txt; exit 0 ;;
+        기존*검수를*) echo reworked >> reviewed.txt; echo '{"type":"turn.completed","usage":{"input_tokens":17,"output_tokens":6}}'; exit 0 ;;
         *) exit 17 ;;
       esac
     fi
@@ -2174,6 +2174,11 @@ esac
   const revisedDiff=childDiff.filter({hasText:'reworked'})
   await revisedDiff.waitFor({timeout:15000})
   const afterRework=await readChildReview()
+  const editDb = new DatabaseSync(join(budgetDir,'moon.sqlite'),{readOnly:true})
+  try {
+    assert.equal(editDb.prepare(`SELECT count(*) AS n FROM call_usage JOIN call_details USING(call_id)
+      WHERE run_id=? AND kind='child' AND tokens=23`).get(child.id).n,1)
+  } finally { editDb.close() }
   assert.notEqual(afterRework.revision,beforeRework.revision)
   assert.deepEqual(reviewedVersions,[beforeRework.changes,afterRework.changes])
   const checkReworked=async()=>{
@@ -2517,17 +2522,18 @@ esac
       await decision.getByRole('button',{name:'승인',exact:true}).click()
       await decision.getByText('실행 승인 · 승인됨').waitFor({timeout:5000})
     }
-    const limit={project:projectName,runId:held,period:'task',unit:'tokens',enabled:true,amount:13}
+    const reworkTokens = 3 * 23
+    const limit={project:projectName,runId:held,period:'task',unit:'tokens',enabled:true,amount:reworkTokens+13}
     const summary=view=>view.evaluate(async ({project,runId})=>
       (await window.moon.budget.summary(project,runId)).find(row=>row.limit.runId===runId && row.limit.unit==='tokens'),limit)
     await interruptedPlan.evaluate(value=>window.moon.budget.save(value),limit)
     const previous=(await summary(interruptedPlan)).unknownCalls
     assert.ok(previous.length>=2)
-    // The CLI reports no tokens. Correct the original and prior calls to ten in total.
+    // Correct only the unknown calls. The three measured reworks remain charged.
     await interruptedPlan.evaluate(async ids=>{
       for(const [index,id] of ids.entries()) await window.moon.budget.correct(id,'tokens',index===0?10:0)
     },previous)
-    assert.equal((await summary(interruptedPlan)).used,10)
+    assert.equal((await summary(interruptedPlan)).used,reworkTokens+10)
     await app.close()
     const resumedPlan=await open(assignedDir)
     await resumedPlan.getByRole('button',{name:'결정사항',exact:true}).click()
@@ -2537,7 +2543,7 @@ esac
     try {
       const childCalls=()=>ledger.prepare('SELECT call_id,run_id FROM call_usage WHERE run_id IN (?,?)').all(first,second)
       assert.deepEqual(childCalls(),[])
-      assert.equal((await summary(resumedPlan)).used,10)
+      assert.equal((await summary(resumedPlan)).used,reworkTokens+10)
       await continueChild(first).click()
       for(let attempt=0;attempt<150;attempt++) {
         const status=await resumedPlan.evaluate(id=>window.moon.listRuns().then(rows=>rows.find(row=>row.id===id)?.status),first)
@@ -2550,7 +2556,7 @@ esac
       assert.deepEqual((await summary(resumedPlan)).unknownCalls,[calls[0].call_id])
       await resumedPlan.evaluate(id=>window.moon.budget.correct(id,'tokens',3),calls[0].call_id)
       const total=await summary(resumedPlan)
-      assert.equal(total.used,13)
+      assert.equal(total.used,reworkTokens+13)
       assert.equal(total.reason,'limit')
       await assert.rejects(resumedPlan.evaluate(id=>window.moon.orchestration.resume('home',id),first),/재개할 승인을 확인/)
       await continueChild(second).click()
