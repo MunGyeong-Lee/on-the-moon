@@ -49,7 +49,7 @@ export type { ContextSession, ContextState } from './main/modules/context/dto/co
 
 export type { DeletionRequest } from './main/modules/retention/dto/deletion'
 export interface Moon {
- deleteProject?(input:import('./main/modules/retention/dto/deletion').DeletionRequest):Promise<void>
+ deleteProject(input:import('./main/modules/retention/dto/deletion').DeletionRequest):Promise<void>
  trendAddress(project:string): Promise<string|null>
  setTrendAddress(project:string,address:string|null): Promise<string|null>
  dashboard(period: DashboardPeriod): Promise<DashboardResult>
