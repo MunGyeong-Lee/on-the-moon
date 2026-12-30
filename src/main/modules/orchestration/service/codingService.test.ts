@@ -45,7 +45,7 @@ function setup(db:ReturnType<typeof openStorage>,dir:string,selfDrive:boolean, v
   const generate = vi.fn(async()=>({text:valid,tokens:6}))
   const shutdown = new AbortController()
   const online = vi.fn(()=>true)
-  const coding = createCodingService(runs,{resolveWorkspace:()=>dir},list,{check},{record},decisions,shutdown.signal,generate,undefined,undefined,verify?{settings:()=>null,storageRoot:dir}:undefined,online)
+  const coding = createCodingService(runs,{resolveWorkspace:()=>dir},list,{check},{record},decisions,shutdown.signal,generate,undefined,verify?{settings:()=>null,storageRoot:dir}:undefined,online)
   return {online,coding,record,check,generate,shutdown,decisions,runs,repo,dir}
 }
 

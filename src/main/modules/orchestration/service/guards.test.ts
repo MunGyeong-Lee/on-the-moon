@@ -87,7 +87,7 @@ function fixture(preset: 'ask' | 'fullAccess') {
   const shutdown = new AbortController()
   const record = vi.fn()
   const coding = createCodingService(runs, { resolveWorkspace }, list, { check: () => null }, { record },
-    decisions, shutdown.signal, undefined, undefined, undefined, { settings: () => null, storageRoot: storage })
+    decisions, shutdown.signal, undefined, undefined, { settings: () => null, storageRoot: storage })
   onTestFinished(async () => {
     shutdown.abort()
     await coding.drain()
