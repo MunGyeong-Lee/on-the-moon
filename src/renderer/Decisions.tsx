@@ -1,3 +1,4 @@
+import { MessageCircleQuestion } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { DecisionRecord, DecisionSettings, Model, PermissionPreset, Provider } from '../shared'
 import { label, providers } from './Models'
@@ -124,14 +125,14 @@ export function Decisions({project,provider,models,sessionId,ask,records,error,l
     <p role="status">{!loaded?'결정을 불러오는 중…':error?'대기 수 확인 불가':'응답 대기 '+records.filter(row=>row.status==='waiting').length+'건'}</p>
     {records.map(row=>{
       if(row.sessionId!==sessionId)return <div className="decision sharedDecision" key={row.id}>
-        <strong>{kinds[row.kind]} · {states[row.status]}</strong>
+        <strong>{row.status==='waiting' && <MessageCircleQuestion aria-hidden size={16} style={{marginRight:4}}/>}{kinds[row.kind]} · {states[row.status]}</strong>
         <h3>{row.title}</h3>
         <small>다른 대화의 결정입니다. 원래 대화에서 확인하고 응답하세요.</small>
       </div>
       const model=models.find(item=>item.id===row.modelId)
       const configure=row.kind==='configure'
       return <div className="decision" key={row.id}>
-        <strong>{kinds[row.kind]} · {states[row.status]}</strong>
+        <strong>{row.status==='waiting' && <MessageCircleQuestion aria-hidden size={16} style={{marginRight:4}}/>}{kinds[row.kind]} · {states[row.status]}</strong>
         <h3>{row.title}</h3>
         {row.modelId && <p>{model?label(model):row.modelId}</p>}
         <p>{row.reason}</p>
