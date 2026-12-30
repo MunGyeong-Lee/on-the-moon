@@ -24,6 +24,13 @@ export function createDecisionService(policyFor: (project: string) => ProjectPol
 }
 
 
+type CodingOwner = {
+  kind: 'edit' | 'plan'; rootId: string; directory: string; base: string
+  modelName?: string; automatic?: boolean; preset?: string; sourceId?: string
+  plan?: readonly {id:string; prompt:string; dependsOn:string[]}[]
+}
+type CodingRequest = CodingOwner & { binding: AiRequestBinding; action: DecisionRequest }
+
 type RegisteredModels = readonly { id: string; provider: Provider }[]
 
 export function createDecisionStore(db: DatabaseSync, models: () => RegisteredModels,
@@ -138,8 +145,35 @@ export function createDecisionStore(db: DatabaseSync, models: () => RegisteredMo
     repository.claim(sessionId, id, fingerprint(sessionId, request, currentModelId, input))
   }
 
+  function codingDigest(sessionId: string, id: string, payload: string) {
+    return createHash('sha256').update(JSON.stringify([sessionId, id, payload])).digest('hex')
+  }
+
+  function validateCoding(owner: CodingRequest, project: string, modelId: string) {
+    const { binding, action, kind, rootId, directory, base } = owner
+    if (!binding || !action || binding.mode !== 'cli' || binding.project !== project || binding.modelId !== modelId
+      || ![rootId, directory, base, binding.ownerKey, binding.prompt, modelId].every(v => typeof v === 'string' && v.trim())
+      || !['openai', 'anthropic', 'gemini'].includes(binding.provider)
+      || !(kind === 'edit' && action.kind === 'execution' && action.action === 'edit'
+        || kind === 'plan' && action.kind === 'decision' && action.action === undefined))
+      throw new Error('편집 또는 계획 승인 정보를 확인하세요.')
+  }
+
+  // Main process only. Reading an approval neither claims it nor starts a call.
+  function pendingCoding(sessionId: string, id: string): CodingRequest {
+    const row = repository.pendingCoding(sessionId, id)
+    if (!row || typeof row.payload !== 'string' || codingDigest(sessionId, id, row.payload) !== row.digest)
+      throw new Error('미소비 편집 또는 계획 승인을 확인할 수 없습니다.')
+    const owner: CodingRequest = JSON.parse(row.payload)
+    validateCoding(owner, repository.project(sessionId), owner.binding.modelId)
+    if (row.kind !== owner.action.kind || (row.modelId !== null && row.modelId !== owner.binding.modelId)
+      || row.fingerprint !== fingerprint(sessionId, owner.action, owner.binding.modelId, owner.binding))
+      throw new Error('승인된 원본 요청과 일치하지 않습니다.')
+    return owner
+  }
+
   function receive(sessionId: string, id: string, title: string, request: DecisionRequest, currentModelId: string,
-    input?: AiRequestBinding, owner?: 'ai') {
+    input?: AiRequestBinding, owner?: 'ai' | CodingOwner) {
     const project = repository.project(sessionId)
     if (!id.trim() || !title.trim() || !['decision', 'model', 'execution'].includes(request.kind)
       || (request.kind === 'execution' && !request.action)
@@ -149,13 +183,33 @@ export function createDecisionStore(db: DatabaseSync, models: () => RegisteredMo
     if (existing.length) return existing
     const result = evaluate(project, request, currentModelId, models())
     const records = decisionRecords(sessionId, id, title, request, result)
-    repository.insert(id, records, input && records.some(record => record.status === 'waiting' && record.kind !== 'configure')
-      ? fingerprint(sessionId, request, currentModelId, input) : undefined, owner === 'ai' ? input?.ownerKey : undefined)
+    const waiting = records.some(record => record.status === 'waiting' && record.kind !== 'configure')
+    let coding: { payload: string; digest: string } | undefined
+    if (owner && owner !== 'ai') {
+      if (!input) throw new Error('승인 소유자가 없습니다.')
+      const saved = { ...owner, binding: input, action: request }
+      validateCoding(saved, project, currentModelId)
+      if (waiting) {
+        const payload = JSON.stringify(saved)
+        coding = { payload, digest: codingDigest(sessionId, id, payload) }
+      }
+      // Public decision text can also contain the original edit prompt.
+      const privateText = [input.prompt, input.ownerKey].flatMap(value =>
+        [value, value.trim(), JSON.stringify(value.trim()).slice(1, -1)])
+      for (const record of records) {
+        for (const value of privateText) {
+          record.title = record.title.replaceAll(value, '[비공개]')
+          record.reason = record.reason.replaceAll(value, '[비공개]')
+        }
+      }
+    }
+    repository.insert(id, records, input && waiting ? fingerprint(sessionId, request, currentModelId, input) : undefined,
+      owner === 'ai' ? input?.ownerKey : undefined, coding)
     changed(sessionId)
     return records
   }
 
-  return { aiOwner: repository.aiOwner, settings, saveSettings, evaluate, list, explain, respond, receive, waitForApproval, claimContinuation, checkContinuation }
+  return { pendingCoding, aiOwner: repository.aiOwner, settings, saveSettings, evaluate, list, explain, respond, receive, waitForApproval, claimContinuation, checkContinuation }
 }
 
 export type DecisionStore = ReturnType<typeof createDecisionStore>

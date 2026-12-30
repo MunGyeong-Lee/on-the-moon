@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { onTestFinished, expect, it, vi } from 'vitest'
 import { createExecutionRepository } from '../../execution/repository/executionRepository'
@@ -193,4 +196,56 @@ it('claims only the original approved request once across store instances', () =
   expect(() => store.claimContinuation('s', 'q', { ...request, action: 'edit' }, 'a', input)).toThrow()
   claim()
   expect(() => claim()).toThrow()
+})
+
+it.each(['edit', 'plan'] as const)('restores only approved unclaimed %s ownership from SQLite', kind => {
+  const dir = mkdtempSync(join(tmpdir(), 'coding-approval-'))
+  const path = join(dir, 'store.sqlite')
+  let db = new DatabaseSync(path)
+  onTestFinished(() => {
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  db.exec(`CREATE TABLE projects(name TEXT PRIMARY KEY);
+    INSERT INTO projects VALUES ('A');
+    CREATE TABLE sessions(id TEXT PRIMARY KEY, project TEXT);
+    INSERT INTO sessions VALUES ('s','A'),('other','A')`)
+  const owner = { kind, rootId: 'root', directory: '/project', base: 'revision' }
+  const binding = { ownerKey: 'private-key', prompt: 'private prompt', project: 'A',
+    provider: 'openai', mode: 'cli', modelId: 'a' } as const
+  const reason = '승인 · ' + binding.prompt
+  const action = kind === 'edit' ? { kind: 'execution', action: 'edit', reason } as const
+    : { kind: 'decision', reason } as const
+  const store = createDecisionStore(db, () => models)
+  const receive = (id: string) => store.receive('s', id, '승인', action, 'a', binding, owner)
+  db.exec(`CREATE TRIGGER fail_owner BEFORE INSERT ON decision_coding_owners
+    BEGIN SELECT RAISE(ABORT,'fixture'); END`)
+  expect(() => receive('q')).toThrow()
+  expect(store.list('s')).toEqual([])
+  db.exec('DROP TRIGGER fail_owner')
+  receive('q')
+  receive('waiting')
+  receive('rejected')
+  receive('damaged')
+  store.respond('s', 'rejected', 'reject')
+  store.respond('s', 'damaged', 'approve')
+  db.exec("UPDATE decision_coding_owners SET payload='{}' WHERE requestId='damaged'")
+  const answer = store.respond('s', 'q', 'approve')
+  const visible = JSON.stringify([answer, store.list('s'), store.explain('s', 'q')])
+  expect(visible).not.toContain(binding.prompt)
+  expect(visible).not.toContain(binding.ownerKey)
+  db.close()
+  db = new DatabaseSync(path)
+  const changed = vi.fn()
+  const reopened = createDecisionStore(db, () => models, changed)
+  for (const id of ['waiting', 'rejected', 'damaged', 'unknown'])
+    expect(() => reopened.pendingCoding('s', id)).toThrow()
+  expect(() => reopened.pendingCoding('other', 'q')).toThrow()
+  expect(() => reopened.aiOwner('s', 'q')).toThrow()
+  const saved = reopened.pendingCoding('s', 'q')
+  expect(saved).toEqual({ ...owner, binding, action })
+  expect(reopened.pendingCoding('s', 'q')).toEqual(saved)
+  expect(changed).not.toHaveBeenCalled()
+  reopened.claimContinuation('s', 'q', saved.action, saved.binding.modelId, saved.binding)
+  expect(() => reopened.pendingCoding('s', 'q')).toThrow()
 })
