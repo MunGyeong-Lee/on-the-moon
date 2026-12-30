@@ -119,6 +119,52 @@ esac
   printf '\\0'
 } | /usr/bin/nc -n 127.0.0.1 ${server.address().port}
 `, { mode: 0o700 })
+  {
+    const view = await open(join(dir,'dashboard-fixture'))
+    const db = new DatabaseSync(join(dir,'dashboard-fixture','moon.sqlite'))
+    try {
+      const usage = db.prepare('INSERT INTO call_usage VALUES (?,?,?,?,?,?,?,?,?,?)')
+      const detail = db.prepare('INSERT INTO call_details VALUES (?,?,?,?,?,?)')
+      for (const [index,kind] of ['child','review','retry','compression','original'].entries()) {
+        const id = 'usage-'+index
+        const time = Date.UTC(2026,0,index<2?1:index<4?2:3)
+        usage.run(id,'내 프로젝트',id,'fixture','openai',time,10*(index+1),'api',0.25,null)
+        detail.run(id,'내 프로젝트','request-A',kind,100*(index+1),index%2?'failure':'success')
+      }
+    } finally { db.close() }
+    await view.getByRole('button',{name:'대시보드',exact:true}).click()
+    const dashboard = view.getByRole('main',{name:'대시보드'})
+    const start = dashboard.getByLabel('시작일 (UTC)')
+    const end = dashboard.getByLabel('종료일 (UTC)')
+    await start.fill('2026-01-01')
+    await end.fill('2026-01-02')
+    const checkPeriod = async () => {
+      assert.equal(await start.inputValue(),'2026-01-01')
+      assert.equal(await end.inputValue(),'2026-01-02')
+    }
+    for (const name of ['토큰','비용','성능','에이전트','순위','의사결정','개요']) {
+      await dashboard.getByRole('tab',{name,exact:true}).click()
+      await dashboard.getByRole('tabpanel',{name,exact:true}).waitFor()
+      await checkPeriod()
+    }
+    await dashboard.getByText(/추이를 불러올 수 없습니다/).waitFor()
+    for (const value of ['250 ms','50 %','100 토큰','1 USD']) {
+      await dashboard.getByText(value,{exact:true}).waitFor()
+    }
+    await dashboard.getByRole('button',{name:'작업 토큰 순위 보기'}).click()
+    await checkPeriod()
+    await dashboard.getByRole('button',{name:'1위 · request-A · 100 토큰'}).click()
+    await checkPeriod()
+    for (const text of ['하위 작업 · 10 토큰','검수 · 20 토큰','재시도 · 30 토큰','압축 · 40 토큰']) {
+      await dashboard.getByText(text).waitFor()
+    }
+    assert.equal(await dashboard.getByText(/usage-4/).count(),0)
+    await dashboard.getByRole('button',{name:'← 순위로 돌아가기'}).click()
+    await checkPeriod()
+    await dashboard.getByRole('button',{name:'대시보드 닫기'}).click()
+    await view.locator('main textarea').waitFor()
+    await app.close()
+  }
   const page = await open()
   const readLimit = view => view.evaluate(() => window.moon.orchestration.limit())
   assert.equal(await readLimit(page), 3)

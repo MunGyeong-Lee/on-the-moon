@@ -46,7 +46,7 @@ import type { ContextSession, ContextState } from './main/modules/context/dto/co
 export type { ContextSession, ContextState } from './main/modules/context/dto/context'
 
 export interface Moon {
- dashboard?(period: DashboardPeriod): Promise<DashboardResult>
+ dashboard(period: DashboardPeriod): Promise<DashboardResult>
  context: {
    get(session:ContextSession):Promise<ContextState>
    setAutoCompress(session:ContextSession,enabled:boolean):Promise<ContextState>
