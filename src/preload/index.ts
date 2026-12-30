@@ -20,6 +20,7 @@ const moon: Moon = {
     edit: (project, rootId) => ipcRenderer.invoke('orchestration:edit', project, rootId),
     limit: () => ipcRenderer.invoke('orchestration:limit'),
     setLimit: value => ipcRenderer.invoke('orchestration:setLimit', value),
+    inspect: (project, runId, revision, expected) => ipcRenderer.invoke('orchestration:inspect', project, runId, revision, expected),
     review: (project, runId) => ipcRenderer.invoke('orchestration:review', project, runId),
     finish: (project, runId, revision, action) =>
       ipcRenderer.invoke('orchestration:finish', project, runId, revision, action)

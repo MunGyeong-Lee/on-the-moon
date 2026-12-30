@@ -1,3 +1,4 @@
+import type { Model, ReviewConsent } from "../shared"
 import { useEffect, useState } from 'react'
 
 type Review = Awaited<ReturnType<typeof window.moon.orchestration.review>>
@@ -99,7 +100,7 @@ export function Changes({project,runId}:{project:string;runId:string}) {
     </>}
     {review===null && <p role="status">{result || '변경된 파일이 없습니다.'}</p>}
     {review && <>
-      <p>메인 검수 보류. 검증 명령 결과와 별도로 반영 전에 변경 내용을 직접 확인하세요.</p>
+      <MainReview key={review.revision} project={project} runId={runId} revision={review.revision}/>
       {review.conflicts.map(({path,lineOverlap,runId},index)=>
         <p key={index}>충돌 후보 · {lineOverlap?'수정 줄 겹침':'같은 파일'} · {path} · 작업 {runId}</p>)}
       {review.changes.map(({path,diff})=><details key={path} open>
@@ -115,4 +116,73 @@ export function Changes({project,runId}:{project:string;runId:string}) {
       </>}
     </>}
   </div>
+}
+
+// The decision tab unmounts Changes while a review waits for execution approval.
+// Retain only the verdict promise for the exact revision and confirmed scope.
+const inspections=new Map<string,Promise<string>>()
+
+function MainReview({project,runId,revision}:{project:string;runId:string;revision:string}) {
+  const [models,setModels]=useState<Model[]>([])
+  const [saved,setSaved]=useState<ReviewConsent|null>(null)
+  const [modelId,setModelId]=useState('')
+  const [scope,setScope]=useState('')
+  const [busy,setBusy]=useState(true)
+  const [status,setStatus]=useState('메인 검수 보류')
+  const keyFor=(selection:ReviewConsent)=>JSON.stringify([project,runId,revision,selection])
+  useEffect(()=>{
+    let live=true
+    Promise.all([window.moon.listModels(),window.moon.workspace.getReviewConsent(project)]).then(([items,value])=>{
+      if(!live)return
+      setModels(items)
+      if(value && items.some(m=>m.id===value.modelId && m.model===value.model && m.provider===value.provider)){
+        setSaved(value)
+        setModelId(value.modelId)
+        setScope(value.scope)
+        const existing=inspections.get(keyFor(value))
+        if(existing){
+          setStatus('검수 결과 확인 중')
+          void existing.then(message=>{if(live){setStatus(message);setBusy(false)}})
+          return
+        }
+      }
+      setBusy(false)
+    },()=>{if(live)setStatus('메인 검수 보류 · 설정 조회 실패')})
+    return ()=>{live=false}
+  },[project,runId,revision])
+  const model=models.find(m=>m.id===modelId)
+  const confirmed=saved && saved.modelId===modelId && saved.scope===scope
+  async function submit(){
+    if(!model || (scope!=='paths' && scope!=='diff'))return
+    setBusy(true)
+    try{
+      if(!confirmed){
+        setSaved(await window.moon.workspace.confirmReview(project,{modelId,provider:model.provider,model:model.model,scope}))
+        setStatus('검수 설정 저장됨 · 아직 전송하지 않았습니다.')
+      }else{
+        setStatus('검수 요청 중 · 실행 승인이 필요하면 결정사항을 확인하세요.')
+        const job=window.moon.orchestration.inspect(project,runId,revision,JSON.stringify(saved))
+          .then(pass=>pass ? (scope==='paths'?'파일 목록만 검수 통과 · 코드 내용은 미검수':'변경 diff 검수 통과') : '검수 미통과 · 변경을 확인하세요.',
+            (e:unknown)=>'메인 검수 보류 · '+(e instanceof Error?e.message:'검수 실패'))
+        inspections.set(keyFor(saved),job)
+        if(inspections.size>50)inspections.delete(inspections.keys().next().value!)
+        setStatus(await job)
+      }
+    }catch(e){setStatus('메인 검수 보류 · '+(e instanceof Error?e.message:'설정을 확인하세요.'))}
+    finally{setBusy(false)}
+  }
+  return <fieldset disabled={busy}>
+    <legend>메인 검수</legend>
+    <p>검증 명령을 꺼도 검수는 필요합니다. 이 프로젝트에 설정을 저장하고 검수를 요청하면 선택한 자료가 전송되며 비용이 발생할 수 있습니다.</p>
+    <label>검수 모델<select aria-label="검수 모델" value={modelId} onChange={e=>{setModelId(e.target.value);setStatus('메인 검수 보류')}}>
+      <option value="">선택</option>
+      {models.map(m=><option key={m.id} value={m.id}>{m.provider} · {m.model}</option>)}
+    </select></label>
+    <label>전송 범위<select aria-label="전송 범위" value={scope} onChange={e=>{setScope(e.target.value);setStatus('메인 검수 보류')}}>
+      <option value="">선택</option><option value="paths">파일 목록만</option><option value="diff">파일 경로와 변경 diff</option>
+    </select></label>
+    <button disabled={!model || !scope} onClick={()=>void submit()}>{confirmed?'메인 검수 요청':'검수 설정 확인 및 저장'}</button>
+    {!confirmed && <button onClick={()=>{setModelId(saved?.modelId??'');setScope(saved?.scope??'');setStatus('메인 검수 보류')}}>설정 취소</button>}
+    <p role="status">{status}</p>
+  </fieldset>
 }

@@ -59,6 +59,7 @@ export interface Moon {
     limit(): Promise<number>
     setLimit(value: number): Promise<void>
     /** Rejects for unknown tasks. A valid review may contain no changes. */
+    inspect(project: string, runId: string, revision: string, expected: string): Promise<boolean>
     review(project: string, runId: string): Promise<ChangeReview | null>
     finish(project: string, runId: string, revision: string, action: ReviewAction): Promise<void>
   }
