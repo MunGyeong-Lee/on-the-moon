@@ -1792,10 +1792,73 @@ esac
     assert.equal((await planRestart.evaluate(()=>window.moon.listRuns())).length,beforeResume+2)
     assert.equal(await cliCalls(),attempts)
     await assert.rejects(planRestart.evaluate(id=>window.moon.orchestration.resume('home',id),planId))
+    // Preserve the two assigned children before shutdown cancels their waiters.
+    const assignedDir=await mkdtemp(join(dir,'assigned-copy-'))
+    const assignedDb=new DatabaseSync(join(savedPlan,'moon.sqlite'))
+    try { assignedDb.prepare('VACUUM INTO ?').run(join(assignedDir,'moon.sqlite')) }
+    finally { assignedDb.close() }
     for(const name of ['planned-one','planned-two'])
       await edits.filter({hasText:name}).getByRole('button',{name:'거절',exact:true}).click()
     assert.equal(await cliCalls(),attempts)
     assert.equal(inspection.prepare('SELECT count(*) AS n FROM pending_reviews').get().n,1)
+    await app.close()
+    const interruptedPlan=await open(assignedDir)
+    await interruptedPlan.getByRole('button',{name:'결정사항',exact:true}).click()
+    const children=(await records(interruptedPlan)).filter(row=>row.status==='waiting' && row.title.startsWith('CLI 격리 편집'))
+    assert.equal(children.length,2)
+    const [first,second]=['planned-one','planned-two'].map(name=>children.find(row=>row.reason.includes(name)).id)
+    const assignedRuns=await interruptedPlan.evaluate(()=>window.moon.listRuns())
+    for(const id of [first,second]) {
+      const child=assignedRuns.find(row=>row.id===id)
+      assert.equal(child.messageId,held)
+      assert.equal(child.status,'cancelled')
+      const decision=interruptedPlan.locator('.decision').filter({hasText:id})
+      await decision.getByRole('button',{name:'승인',exact:true}).click()
+      await decision.getByText('실행 승인 · 승인됨').waitFor({timeout:5000})
+    }
+    const limit={project:projectName,runId:held,period:'task',unit:'tokens',enabled:true,amount:13}
+    const summary=view=>view.evaluate(async ({project,runId})=>
+      (await window.moon.budget.summary(project,runId)).find(row=>row.limit.runId===runId && row.limit.unit==='tokens'),limit)
+    await interruptedPlan.evaluate(value=>window.moon.budget.save(value),limit)
+    const previous=(await summary(interruptedPlan)).unknownCalls
+    assert.ok(previous.length>=2)
+    // The CLI reports no tokens. Correct the original and prior calls to ten in total.
+    await interruptedPlan.evaluate(async ids=>{
+      for(const [index,id] of ids.entries()) await window.moon.budget.correct(id,'tokens',index===0?10:0)
+    },previous)
+    assert.equal((await summary(interruptedPlan)).used,10)
+    await app.close()
+    const resumedPlan=await open(assignedDir)
+    await resumedPlan.getByRole('button',{name:'결정사항',exact:true}).click()
+    const continueChild=id=>resumedPlan.locator('.decision').filter({hasText:id}).getByRole('button',{name:'승인한 작업 재개'})
+    for(const id of [first,second]) await continueChild(id).waitFor({timeout:5000})
+    const ledger=new DatabaseSync(join(assignedDir,'moon.sqlite'),{readOnly:true})
+    try {
+      const childCalls=()=>ledger.prepare('SELECT call_id,run_id FROM call_usage WHERE run_id IN (?,?)').all(first,second)
+      assert.deepEqual(childCalls(),[])
+      assert.equal((await summary(resumedPlan)).used,10)
+      await continueChild(first).click()
+      for(let attempt=0;attempt<150;attempt++) {
+        const status=await resumedPlan.evaluate(id=>window.moon.listRuns().then(rows=>rows.find(row=>row.id===id)?.status),first)
+        if(status==='completed') break
+        if(attempt===149) assert.fail(status+' '+await resumedPlan.locator('aside').innerText())
+        await delay(60)
+      }
+      const calls=childCalls()
+      assert.deepEqual(calls.map(row=>row.run_id),[first])
+      assert.deepEqual((await summary(resumedPlan)).unknownCalls,[calls[0].call_id])
+      await resumedPlan.evaluate(id=>window.moon.budget.correct(id,'tokens',3),calls[0].call_id)
+      const total=await summary(resumedPlan)
+      assert.equal(total.used,13)
+      assert.equal(total.reason,'limit')
+      await assert.rejects(resumedPlan.evaluate(id=>window.moon.orchestration.resume('home',id),first),/재개할 승인을 확인/)
+      await continueChild(second).click()
+      await resumedPlan.getByText(/재개하지 못했습니다.*예산을 확인/).waitFor({timeout:5000})
+      await assert.rejects(resumedPlan.evaluate(id=>window.moon.orchestration.resume('home',id),second),/작업 예산/)
+      assert.deepEqual(childCalls(),calls)
+      const review=await resumedPlan.evaluate(args=>window.moon.orchestration.review(...args),[projectName,first])
+      assert.match(review.changes.find(change=>change.path==='continued.txt').diff,/planned-one/)
+    } finally { ledger.close() }
   } finally { inspection.close() }
   }
   assert.deepEqual(errors, [])
