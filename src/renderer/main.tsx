@@ -1,3 +1,4 @@
+import { Dashboard } from './Dashboard'
 import { Workspace } from './Workspace'
 import { Budget } from './Budget'
 import { supportedEfforts } from '../main/modules/model/domain/settings'
@@ -7,7 +8,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import { ArrowUp, Bot, Folder, MessageSquare, MoonStar, Plus, Settings2, Square, SquarePen, X } from 'lucide-react'
+import { ArrowUp, BarChart3, Bot, Folder, MessageSquare, MoonStar, Plus, Settings2, Square, SquarePen, X } from 'lucide-react'
 import type { ContextSession, ContextState, Model, ModelSelection, Run, Agent, ResumeCheck, BudgetSummary } from '../shared'
 import { Models, label } from './Models'
 import { active, Badge, Flow } from './Flow'
@@ -104,6 +105,7 @@ function ResumePanel({run,session,project,busy,resume}:{
 }
 
 function App(){
+  const [dashboard,showDashboard]=useState(false)
   const {sessions,current,owners,sessionModels}=workspace()
   const [models,setModels]=useState<Model[]>([])
   const [history,setHistory]=useState<Run[]>([])
@@ -240,6 +242,7 @@ function App(){
   },[])
   useEffect(()=>{bottom.current?.scrollIntoView()},[current,chatRuns.length,chatRuns.at(-1)?.response])
   function open(id:string){
+    showDashboard(false)
     if(id!==current)resetChoice()
     pick('')
     workspace.setState({current:id})
@@ -250,6 +253,7 @@ function App(){
       resetChoice()
       workspace.setState(state=>({sessions:[session,...state.sessions.filter(s=>s.id!==session.id)],current:session.id}))
       pick('')
+      showDashboard(false)
       setAdding(false)
     } catch(e){setError(errorText(e))}
   }
@@ -283,10 +287,12 @@ function App(){
         <div className="sectionTitle">대화 세션<button aria-label="새 대화" onClick={()=>add(project)}><SquarePen/></button></div>
         {sessions.filter(s=>s.project===project).map(s=><button key={s.id} className={current===s.id?'active':''} onClick={()=>open(s.id)}><MessageSquare/>{title(s)}</button>)}
       </div>
+      <button aria-pressed={dashboard} onClick={()=>showDashboard(!dashboard)}><BarChart3/>대시보드</button>
       <Budget project={project} run={run}/>
       <button onClick={()=>showEditor(true)}><Bot/>에이전트 설정</button>
       <button onClick={()=>showSettings(true)}><Settings2/>모델 설정<span className="push">{models.length}</span></button>
     </nav>
+    {dashboard ? <Dashboard key={project} project={project} runs={projectRuns} close={()=>showDashboard(false)}/> : <>
     <main>
       <header><span>{project}</span> / <strong>{title(session)}</strong>
         <div className="row push" style={{flexShrink:0}}>
@@ -354,6 +360,7 @@ function App(){
         setDrafts(previous=>({...previous,[current]:[previous[current],question].filter(Boolean).join('\n\n')}))
         composer.current?.focus()
       }} runs={projectRuns} hasOriginal={hasOriginal} run={run} pick={pick} models={models}/>
+    </>}
     <StatusBar runs={runs}/>
     {editor&&<Agents defaults={defaults} sessionModel={selected} models={models} project={project} current={agent} apply={value=>void choose(value.modelId,value)} close={()=>showEditor(false)}/>}
     {settings&&<Models models={models} current={model?.id??''} close={()=>showSettings(false)} select={autoSelect}/>}

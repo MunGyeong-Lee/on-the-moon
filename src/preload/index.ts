@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { BudgetAlert, Moon } from '../shared'
 
 const moon: Moon = {
+  dashboard: period => ipcRenderer.invoke('metrics:dashboard', period),
   context: {
     get: session => ipcRenderer.invoke('context:get', session),
     setAutoCompress: (session, enabled) => ipcRenderer.invoke('context:setAutoCompress', session, enabled)
