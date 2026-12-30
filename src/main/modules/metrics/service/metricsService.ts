@@ -47,6 +47,8 @@ export function createMetrics(repository: ReturnType<typeof createMetricsReposit
   const pending = new Map<string,AbortController>()
   const configuring = new Set<string>()
   return {
+    identity: repository.identity,
+    archives: repository.archives,
     address: repository.address,
     trendBusy: (project: string) => configuring.has(project) || pending.has(project),
     async configure(project:string, raw:string|null, confirm:(url:string)=>Promise<boolean>) {
@@ -65,6 +67,7 @@ export function createMetrics(repository: ReturnType<typeof createMetricsReposit
     },
     async loadTrend(period:DashboardPeriod) {
       validatePeriod(period)
+      if (period.archiveId !== undefined) return null
       const {project} = period
       const target = repository.address(project)
       if (!target) return null
@@ -98,14 +101,14 @@ export function createMetrics(repository: ReturnType<typeof createMetricsReposit
     },
     recoverTrend(period: DashboardPeriod) {
       validatePeriod(period)
-      if (!client) throw new Error('Trend unavailable')
+      if (!client || period.archiveId !== undefined) throw new Error('Trend unavailable')
       // Replay even acknowledged calls: the downstream store itself may have been lost.
       for (const call of repository.period(period)) deliver(call)
       return repository.missing(period)
     },
     trend(period: DashboardPeriod) {
       validatePeriod(period)
-      if (!client) throw new Error('Trend unavailable')
+      if (!client || period.archiveId !== undefined) throw new Error('Trend unavailable')
       const samples = client.query(period)
       const ids = new Set(samples.map(row => row.callId))
       const original = repository.period(period)

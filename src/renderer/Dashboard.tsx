@@ -63,7 +63,7 @@ function Report({data,tab,rank,runs}:{data:DashboardResult;tab:Tab;rank:()=>void
       {!requests.length && <p>순위를 표시할 요청이 없습니다.</p>}
       {!!unlinked.length && <p>요청에 연결되지 않은 호출 {unlinked.length}건은 순위에서 제외했습니다.</p>}
     </>)}
-    {tab==='의사결정' && <Decisions period={data.period}/>}
+    {!data.period.archiveId && tab==='의사결정' && <Decisions period={data.period}/>}
     {tab==='토큰' && <h3>전체 {metrics[2][1]}</h3>}
     {tab==='비용' && <h3>API 예상 비용 {metrics[3][1]} · {metrics[3][2]}</h3>}
     {tab==='성능' && <h3>평균 응답 시간 {metrics[0][1]} · 성공률 {metrics[1][1]}</h3>}
@@ -96,6 +96,8 @@ export function Dashboard({project,runs,close}:{project:string;runs:Run[];close:
   const [tab,setTab]=useState<Tab>('개요')
   const [data,setData]=useState<DashboardResult>()
   const [failed,setFailed]=useState(false)
+  const [archives,setArchives]=useState<DashboardResult['archives']>([])
+  const [archiveId,setArchiveId]=useState('')
   const [refresh,reload]=useState(0)
   const [address,setAddress]=useState<string|null>()
   const [draft,setDraft]=useState('')
@@ -111,7 +113,7 @@ export function Dashboard({project,runs,close}:{project:string;runs:Run[];close:
     return ()=>{active=false}
   },[project])
   async function configure(next:string|null){
-    if(saving || address===undefined || (next!==null && !valid))return
+    if(archiveId || saving || address===undefined || (next!==null && !valid))return
     setSaving(true)
     setNotice('')
     try{
@@ -130,19 +132,44 @@ export function Dashboard({project,runs,close}:{project:string;runs:Run[];close:
     let active=true
     setFailed(false)
     setData(undefined)
-    if(from<to)void window.moon.dashboard({project,from,to}).then(result=>{
-      if(active)setData(result)
+    if(from<to)void window.moon.dashboard({project,from,to,...(archiveId?{archiveId}:{})}).then(result=>{
+      if(!active)return
+      const period=result.period
+      if(period.project!==project || period.from!==from || period.to!==to || (period.archiveId??'')!==archiveId){
+        setFailed(true)
+        return
+      }
+      setArchives(result.archives)
+      setData(result)
     }).catch(()=>{if(active)setFailed(true)})
     return ()=>{active=false}
-  },[project,from,to,refresh])
+  },[project,from,to,refresh,archiveId])
+  const archive = archives.find(item=>item.id===archiveId)
   return <main aria-label="대시보드" style={{gridColumn:'2 / -1'}}>
-    <header><strong>{project} · 대시보드</strong><button aria-label="대시보드 닫기" onClick={close}><X/></button></header>
+    <header><strong>{archive ? archive.name + ' · 보존 통계' : project} · 대시보드</strong><button aria-label="대시보드 닫기" onClick={close}><X/></button></header>
     <div className="scroll" style={{padding:20}}>
       <div className="row" style={{flexWrap:'wrap'}}>
+        {(archives.length>0 || archiveId) && <label>통계 대상
+          <select aria-label="통계 대상" value={archiveId} disabled={saving} onChange={e=>{
+            setData(undefined)
+            setTab('개요')
+            setArchiveId(e.target.value)
+          }}>
+            <option value="">현재 프로젝트 · {project}</option>
+            <optgroup label="보존 통계">
+              {archives.map(item=><option key={item.id} value={item.id}>
+                {item.name} · {item.legacy?'귀속 미확인':'보존'} · {item.id}
+              </option>)}
+              {archiveId && !archives.some(item=>item.id===archiveId) &&
+                <option value={archiveId} disabled>목록에서 사라진 기록 · {archiveId}</option>}
+            </optgroup>
+          </select>
+        </label>}
         <label>시작일 (UTC)<input type="date" value={start} onChange={e=>setStart(e.target.value)}/></label>
         <label>종료일 (UTC)<input type="date" value={end} onChange={e=>setEnd(e.target.value)}/></label>
         <button onClick={()=>reload(n=>n+1)}>새로고침</button>
       </div>
+      {archiveId ? <p>보존 통계는 저장된 호출 기록만 표시합니다. 시간별 추이와 의사결정은 현재 프로젝트에서 확인하세요.</p> :
       <details style={{marginTop:12}}>
         <summary>VictoriaMetrics 설정 · {address===undefined?'조회 중':address??'SQLite만 사용'}</summary>
         <p>직접 설치한 로컬 VictoriaMetrics의 주소를 입력하세요. 확인한 주소로 이 프로젝트의 지표만 전송합니다.</p>
@@ -153,17 +180,17 @@ export function Dashboard({project,runs,close}:{project:string;runs:Run[];close:
           {address && <button type="button" style={{flexShrink:0}} disabled={saving} onClick={()=>void configure(null)}>연결 해제</button>}
         </form>
         {draft && !valid && <p>http://127.0.0.1 또는 http://[::1] 뒤에 콜론과 포트 번호(1~65535)를 입력하세요.</p>}
-      </details>
-      {notice && <p role="status">{notice}</p>}
+      </details>}
+      {!archiveId && notice && <p role="status">{notice}</p>}
       <div className="tabs" role="tablist" aria-label="대시보드 지표" style={{margin:'16px 0'}}>
-        {tabs.map(name=><button role="tab" key={name} aria-selected={tab===name} aria-pressed={tab===name}
+        {tabs.map(name=><button role="tab" key={name} disabled={!!archiveId && name==='의사결정'} aria-selected={tab===name} aria-pressed={tab===name}
           style={{fontSize:14}} onClick={()=>setTab(name)}>{name}</button>)}
       </div>
       <section role="tabpanel" aria-label={tab}>
         {!(from<to)?<p role="alert">시작일과 종료일을 확인하세요.</p>:failed?<p role="alert">지표를 불러오지 못했습니다.</p>:
-          data && data.period.from===from && data.period.to===to ?
-          <>{address && tab==='개요' && <HourlyTrend trend={data.trend}/>}
-          <Report key={tab} data={data} runs={runs} tab={tab} rank={()=>setTab('순위')}/></> : <p>불러오는 중…</p>}
+          data && (data.period.archiveId??'')===archiveId && data.period.from===from && data.period.to===to ?
+          <>{!archiveId && address && tab==='개요' && <HourlyTrend trend={data.trend}/>}
+          <Report key={tab} data={data} runs={archiveId?[]:runs} tab={tab} rank={()=>setTab('순위')}/></> : <p>불러오는 중…</p>}
       </section>
     </div>
   </main>
