@@ -26,3 +26,4 @@ export type Dashboard = {
   requests: (DashboardTotals & { requestId: string; rank: number | null; details: CallDetail[] })[]
   unlinked: CallDetail[]
 }
+export type DashboardResult = Dashboard & { trend: {hour:number; calls:number; tokens:number|null}[] | null }

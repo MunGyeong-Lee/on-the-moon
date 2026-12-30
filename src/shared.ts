@@ -1,3 +1,5 @@
+import type { DashboardPeriod, DashboardResult } from './main/modules/metrics/dto/dashboard'
+export type { DashboardPeriod, DashboardResult } from './main/modules/metrics/dto/dashboard'
 import type { Model, ModelInput, Provider } from './main/modules/model/dto/model'
 export type * from './main/modules/model/dto/model'
 import type { Session } from './main/modules/conversation/dto/session'
@@ -44,6 +46,7 @@ import type { ContextSession, ContextState } from './main/modules/context/dto/co
 export type { ContextSession, ContextState } from './main/modules/context/dto/context'
 
 export interface Moon {
+ dashboard?(period: DashboardPeriod): Promise<DashboardResult>
  context: {
    get(session:ContextSession):Promise<ContextState>
    setAutoCompress(session:ContextSession,enabled:boolean):Promise<ContextState>
