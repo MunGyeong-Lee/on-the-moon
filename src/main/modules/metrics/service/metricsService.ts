@@ -1,3 +1,4 @@
+import type { VictoriaMetrics } from '../../../infrastructure/monitoring/victoriaMetrics'
 import type { Usage } from '../dto/usage'
 import type { createMetricsRepository } from '../repository/metricsRepository'
 
@@ -23,7 +24,25 @@ function totals(rows: CallDetail[]): DashboardTotals {
   }
 }
 
-export function createMetrics(repository: ReturnType<typeof createMetricsRepository>) {
+function validatePeriod(period: DashboardPeriod) {
+  if (!period.project.trim() || !Number.isSafeInteger(period.from) ||
+      !Number.isSafeInteger(period.to) || period.from > period.to) throw new Error('Invalid dashboard period')
+}
+
+export function createMetrics(repository: ReturnType<typeof createMetricsRepository>, client?: VictoriaMetrics) {
+  function deliver(usage: Usage) {
+    if (!client) return
+    const {callId, project, createdAt, tokens, estimatedCostUsd, subscriptionUnits} = usage
+    try {
+      client.upsert({callId, project, createdAt, tokens,
+        estimatedCostUsd: estimatedCostUsd ?? null, subscriptionUnits: subscriptionUnits ?? null})
+    } catch {
+      repository.invalidate(callId)
+      return
+    }
+    repository.acknowledge(callId)
+  }
+
   return {
     record(usage: Usage) {
       const amount = usage.mode === 'api' ? usage.estimatedCostUsd : usage.subscriptionUnits
@@ -32,13 +51,41 @@ export function createMetrics(repository: ReturnType<typeof createMetricsReposit
           (amount !== null && (!Number.isFinite(amount) || amount < 0))) {
         throw new Error('Invalid call usage')
       }
-      return repository.insert(usage)
+      const inserted = repository.insert(usage)
+      if (inserted) deliver(usage)
+      return inserted
+    },
+    recoverTrend(period: DashboardPeriod) {
+      validatePeriod(period)
+      if (!client) throw new Error('Trend unavailable')
+      // Replay even acknowledged calls: the downstream store itself may have been lost.
+      for (const call of repository.period(period)) deliver(call)
+      return repository.missing(period)
+    },
+    trend(period: DashboardPeriod) {
+      validatePeriod(period)
+      if (!client) throw new Error('Trend unavailable')
+      const samples = client.query(period)
+      const ids = new Set(samples.map(row => row.callId))
+      const original = repository.period(period)
+      if (repository.missing(period).length || ids.size !== samples.length ||
+          ids.size !== original.length || original.some(row => !ids.has(row.callId)))
+        throw new Error('Trend incomplete')
+      const hours = new Map<number, typeof samples>()
+      for (const sample of samples) {
+        const hour = Math.floor(sample.createdAt / 3600000) * 3600000
+        const bucket = hours.get(hour) ?? []
+        bucket.push(sample)
+        hours.set(hour, bucket)
+      }
+      return Array.from(hours, ([hour, rows]) => ({
+        hour, calls: rows.length, tokens: sum(rows.map(row => row.tokens))
+      })).sort((a,b) => a.hour - b.hour)
     },
     list: repository.list,
     attach: repository.attach,
     dashboard(period: DashboardPeriod): Dashboard {
-      if (!period.project.trim() || !Number.isSafeInteger(period.from) ||
-          !Number.isSafeInteger(period.to) || period.from > period.to) throw new Error('Invalid dashboard period')
+      validatePeriod(period)
       const calls = repository.period(period)
       const groups = new Map<string, CallDetail[]>()
       const unlinked: CallDetail[] = []

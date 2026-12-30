@@ -16,6 +16,16 @@ export function createMetricsRepository(db: DatabaseSync) {
     kind TEXT CHECK(kind IN ('original','child','review','retry','compression')),
     response_ms INTEGER CHECK(response_ms >= 0), outcome TEXT CHECK(outcome IN ('success','failure'))
   ) STRICT`)
+  // Missing acknowledgements survive interruption between SQLite insert and delivery.
+  db.exec(`CREATE TABLE IF NOT EXISTS trend_receipts (
+    call_id TEXT PRIMARY KEY REFERENCES call_usage(call_id)
+  ) STRICT`)
+  const acknowledge = db.prepare('INSERT OR IGNORE INTO trend_receipts VALUES (?)')
+  const invalidate = db.prepare('DELETE FROM trend_receipts WHERE call_id=?')
+  const missing = db.prepare(`SELECT u.call_id AS callId FROM call_usage u
+    LEFT JOIN trend_receipts r ON r.call_id=u.call_id
+    WHERE u.project=? AND u.created_at>=? AND u.created_at<? AND r.call_id IS NULL
+    ORDER BY u.created_at,u.call_id`)
   const insert = db.prepare(`INSERT INTO call_usage
     (call_id, project, run_id, model_id, provider, created_at, tokens, mode, estimated_cost_usd, subscription_units)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(call_id) DO NOTHING`)
@@ -36,6 +46,11 @@ export function createMetricsRepository(db: DatabaseSync) {
     ON CONFLICT(call_id) DO NOTHING`)
 
   return {
+    invalidate(callId: string) { invalidate.run(callId) },
+    acknowledge(callId: string) { acknowledge.run(callId) },
+    missing({project, from, to}: DashboardPeriod) {
+      return missing.all(project, from, to).map(row => String(row.callId))
+    },
     attach(detail: Pick<CallDetail, 'callId'|'project'|'kind'|'responseMs'|'outcome'> & {requestId:string}) {
       return attach.run(detail.requestId, detail.kind, detail.responseMs, detail.outcome,
         detail.callId, detail.project).changes === 1
