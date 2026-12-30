@@ -1,3 +1,4 @@
+import { git } from '../../../infrastructure/git/worktrees'
 import { runCoding } from '../../../infrastructure/llm/coding'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -13,8 +14,8 @@ import { createExecutionRepository } from '../../execution/repository/executionR
 import { createRun } from '../../execution/domain/run'
 vi.mock('../../../infrastructure/llm/coding', () => ({ runCoding: vi.fn() }))
 vi.mock('../../../infrastructure/git/worktrees', () => ({
-  isRepository: async () => true,
-  createWorktree: async (root: string) => ({ path: join(root, 'isolated'), base: 'base', remove: async () => {} })
+  git: vi.fn(async () => 'old'), isRepository: async () => true,
+  createWorktree: async (root: string) => ({ path: join(root, 'isolated'), base: 'old', remove: async () => {} })
 }))
 
 const a = { id:'a', prompt:'first', dependsOn:[] }
@@ -39,7 +40,7 @@ function setup(db:ReturnType<typeof openStorage>,dir:string,selfDrive:boolean) {
   const generate = vi.fn(async()=>({text:valid,tokens:6}))
   const shutdown = new AbortController()
   const coding = createCodingService(runs,{resolveWorkspace:()=>dir},list,{check},{record},decisions,shutdown.signal,generate)
-  return {coding,record,check,generate,shutdown,decisions,runs}
+  return {coding,record,check,generate,shutdown,decisions,runs,repo,dir}
 }
 
 async function fixture(selfDrive:boolean, test:(ctx:ReturnType<typeof setup>)=>Promise<void>) {
@@ -119,4 +120,43 @@ it.each([
     expect(reports).toHaveLength(1)
     expect(JSON.stringify(reports)).not.toContain('secret')
     expect(runs.list().filter(row => row.id !== 'root').map(row => row.status).sort()).toEqual(['completed','failed'])
+  }))
+
+it.each(['edit','plan'] as const)('manually restores one approved %s without repeating planning', kind =>
+  fixture(false, async ({runs,decisions,generate,check,record,shutdown,repo,dir})=>{
+    const id='previous'
+    const session='s'
+    const root=runs.list()[0]
+    const action=kind==='edit'?{kind:'execution',action:'edit',reason:'permit'} as const:
+      {kind:'decision',reason:'approve plan'} as const
+    const binding={ownerKey:'server',project:'p',prompt:root.prompt,modelId:'m',provider:'openai',mode:'cli'} as const
+    const policy=decisions.settings('p')
+    if(kind==='plan') decisions.saveSettings('p',{...policy,presets:{...policy.presets,openai:'fullAccess'}})
+    decisions.receive(session,id,'pending',action,'m',binding,{kind,rootId:root.id,directory:dir,base:'old',
+      preset:policy.presets.openai,modelName:'test',automatic:false,plan:kind==='plan'?[a]:[{id:'prior-task',prompt:root.prompt,dependsOn:[]}]})
+    decisions.respond(session,id,'approve')
+    const prior={...createRun('m',root.prompt),id,response:root.response,messageId:root.id,project:'p',sessionId:session,modelId:'m',
+      provider:'openai' as const,status:'cancelled' as const}
+    prior.steps=[prior.steps[0]]
+    prior.steps[0].name='prior-task'
+    const list=()=>[{id:'m',provider:'openai' as const,mode:'cli' as const,model:'test',temperature:0,maxTokens:10}]
+    if(kind==='edit') repo.save(prior)
+    const coding=createCodingService(runs,{resolveWorkspace:()=>dir},list,{check},{record},decisions,shutdown.signal,generate)
+    vi.mocked(runCoding).mockReset().mockResolvedValue(undefined)
+    expect(coding.resumable(session)).toEqual([id])
+    await expect(coding.resume('other',id)).rejects.toThrow()
+    check.mockReturnValueOnce('limit')
+    await expect(coding.resume(session,id)).rejects.toThrow(/예산/)
+    expect(runCoding).not.toHaveBeenCalled()
+    expect(generate).not.toHaveBeenCalled()
+    expect(coding.resumable(session)).toEqual([id])
+    vi.mocked(git).mockResolvedValueOnce('new')
+    await expect(coding.resume(session,id)).rejects.toThrow()
+    expect(runCoding).not.toHaveBeenCalled()
+    const result=await Promise.allSettled([coding.resume(session,id),coding.resume(session,id)])
+    expect(result.filter(row=>row.status==='fulfilled')).toHaveLength(1)
+    expect(runCoding).toHaveBeenCalledTimes(1)
+    expect(generate).not.toHaveBeenCalled()
+    expect(coding.resumable(session)).toEqual([])
+    await expect(coding.resume(session,id)).rejects.toThrow()
   }))

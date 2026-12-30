@@ -512,6 +512,7 @@ export function createRuns(
     execute(assignment: WorkerArgs[0], send: WorkerArgs[1]): Promise<void>
   }, parallelism: number | undefined = undefined, local?: {
     projects: Pick<ReturnType<typeof createProjects>, 'resolveWorkspace'>
+    resumeId?: (taskId:string) => string | undefined
     selectedModel?: (taskId: string) => string | undefined
     approve: (assignment: Assignment, directory: string, reportWaiting: () => void) => Promise<boolean>
   }) {
@@ -541,14 +542,25 @@ export function createRuns(
           throw new Error('공급자 간 대화 전달 권한이 없습니다.')
         if (budget && (!model.mode || budget.check(assignment.project, root.id, model.mode)))
           throw new Error('작업 예산을 확인하세요.')
-        const run = createRun(modelId, root.prompt)
+        const resumeId = local?.resumeId?.(assignment.task.id)
+        const previous = resumeId ? list(assignment.sessionId, assignment.project).find(row => row.id === resumeId) : undefined
+        if (resumeId && (!previous || previous.status !== 'cancelled' || previous.messageId !== root.id ||
+          previous.modelId !== modelId || previous.steps.length !== 1 || previous.steps[0].name !== assignment.task.id ||
+          await localTasks.review(assignment.project,resumeId))) throw new Error('승인 대기 실행을 확인할 수 없습니다.')
+        const run = previous ?? createRun(modelId, root.prompt)
+        delete run.resumeState
         Object.assign(run, { project: assignment.project, sessionId: assignment.sessionId,
           messageId: root.id, response: root.response, provider: model.provider })
         run.revisionId = registrations(assignment.project).find(task => task.id === root.id)?.sourceId
         const step = run.steps[0]
         run.steps = [step]
-        step.id = assignment.stepId
-        step.dependsOn = [...assignment.parentStepIds]
+        if (!previous) {
+          step.id = assignment.stepId
+          step.dependsOn = [...assignment.parentStepIds]
+        } else {
+          step.endedAt = null
+          step.logs.push('사용자 승인 후 직접 재개')
+        }
         step.name = assignment.task.id
         startStep(run, step)
         save(run)

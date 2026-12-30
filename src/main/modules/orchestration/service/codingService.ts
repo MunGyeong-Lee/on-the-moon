@@ -9,14 +9,15 @@ import { permissionFor, selectModel } from '../../decision/domain/policy'
 import type { DecisionStore } from '../../decision/service/decisionService'
 import { randomUUID } from 'node:crypto'
 import { runCoding } from '../../../infrastructure/llm/coding'
-import { isRepository } from '../../../infrastructure/git/worktrees'
+import { git, isRepository } from '../../../infrastructure/git/worktrees'
 import type { createRuns } from '../../execution/service/executionService'
 import type { createProjects } from '../../project/service/projectService'
 import type { createBudget } from '../../budget/service/budgetService'
 import type { createMetrics } from '../../metrics/service/metricsService'
 import type { Model } from '../../model/dto/model'
 
-type Request = { checkSelection?: () => void; project: string; rootId: string; directory: string; model: Model; prompt: string; planned?: boolean; automatic?: boolean; interruption?: AbortSignal }
+type Recovery = ReturnType<DecisionStore['pendingCoding']> & { id:string }
+type Request = { recovery?:Recovery; expectedBase?:string; checkSelection?: () => void; project: string; rootId: string; directory: string; model: Model; prompt: string; planned?: boolean; automatic?: boolean; interruption?: AbortSignal }
 type Approval = Request & { runId: string; preset: string }
 
 export function createCodingService(
@@ -28,6 +29,17 @@ export function createCodingService(
   reviewSetup?: (runId:string) => ReviewSetup | undefined,
   verification?: {settings: ReturnType<typeof createProjects>['getVerification']; storageRoot:string}
 ) {
+  // Recovery is restricted to approvals left behind by an earlier process.
+  const existing = new Set<string>()
+  for (const session of new Set(runs.list().map(run=>run.sessionId))) {
+    if (!session) continue
+    try {
+      for (const row of decisions.list(session)) if (row.status === 'approved' || row.status === 'waiting') existing.add(row.id)
+    } catch { /* Legacy sessions without a project cannot be resumed. */ }
+  }
+  async function head(directory:string) {
+    return (await git(directory,['rev-parse','--verify','HEAD^{commit}'])).trim()
+  }
   const pending = new Map<string, Request>()
   const approved = new Map<string, Approval>()
   const failures = new Map<string, string>()
@@ -40,7 +52,7 @@ export function createCodingService(
     const current = models().find(item => item.id === model.id)
     if (!current || current.mode !== 'cli' || current.provider !== model.provider || current.model !== model.model)
       throw new Error('CLI 모델을 다시 선택하세요.')
-    if (input.planned || input.interruption) {
+    if (input.planned || input.interruption || input.recovery) {
       const policy = decisions.settings(project)
       if (policy.selfDrive !== input.automatic || (policy.selfDrive && !policy.allowedModelIds.includes(model.id)))
         throw new Error('Self Drive 설정과 프로젝트 허용 모델을 확인하세요.')
@@ -55,6 +67,7 @@ export function createCodingService(
       approved.delete(task.id)
       if (!input || !cwd || input.runId !== runId || cwd === input.directory) throw new Error('격리 또는 승인 확인 실패')
       validate(input)
+      if (input.expectedBase && input.expectedBase !== base) throw new Error('승인한 기준 커밋이 변경되었습니다.')
       if (decisions.settings(input.project).presets[input.model.provider] !== input.preset)
         throw new Error('권한 설정이 변경되었습니다.')
       const { model, project, prompt } = input
@@ -136,6 +149,7 @@ export function createCodingService(
     }
   }, undefined, {
     projects,
+    resumeId: id => pending.get(id)?.recovery?.kind === 'edit' ? pending.get(id)?.recovery?.id : undefined,
     selectedModel: id => pending.get(id)?.model.id,
     async approve({ task, runId, sessionId }, directory, reportWaiting) {
       const request = pending.get(task.id)
@@ -145,12 +159,26 @@ export function createCodingService(
       const permission = permissionFor(request.model.provider, preset, 'edit')
       if (permission === 'unsupported') return false
       const input = { ...request, runId, preset }
+      if (request.recovery?.kind === 'edit') {
+        if (request.recovery.id !== runId || request.recovery.preset !== preset) return false
+        approved.set(task.id,input)
+        return true
+      }
       const action = {kind:'execution', action:'edit',
         reason: [request.project, directory, request.model.model, ...(request.planned || request.interruption ? [request.prompt] : []), '원본 요청 ' + request.rootId,
           '격리 폴더에서만 편집하며 원본 반영은 별도로 선택합니다.'].join(' · ')} as const
-      const binding = {ownerKey: randomUUID(), project: request.project, prompt: request.prompt,
+      const original = runs.list().find(item=>item.id===request.rootId)
+      if (!original?.prompt) return false
+      const binding = {ownerKey: randomUUID(), project: request.project, prompt: original.prompt,
         modelId: request.model.id, provider: request.model.provider, mode: request.model.mode}
-      const [record] = decisions.receive(sessionId, runId, 'CLI 격리 편집 · ' + runId, action, request.model.id, binding)
+      const owner = verification && permission === 'waiting' ? {
+        kind:'edit' as const,rootId:request.rootId,directory,base:await head(directory),preset,
+        modelName:request.model.model,automatic:request.automatic,plan:[{...task,dependsOn:[]}],
+        sourceId:runs.registrations(request.project).find(item=>item.id===request.rootId)?.sourceId
+      } : undefined
+      validate(input)
+      if (owner) input.expectedBase = owner.base
+      const [record] = decisions.receive(sessionId, runId, 'CLI 격리 편집 · ' + runId, action, request.model.id, binding, owner)
       if (permission === 'waiting') {
         if (record.status !== 'waiting') return false
         reportWaiting()
@@ -192,21 +220,36 @@ export function createCodingService(
       ...tasks.map(task => JSON.stringify(task))
     ].join('\n') } as const
     const binding = {ownerKey:randomUUID(), project, prompt, modelId:model.id, provider:model.provider, mode:model.mode}
-    const [record] = decisions.receive(sessionId, id, '하위 작업 계획 확인', action, model.id, binding)
+    const owner = verification && !request.automatic ? {
+      kind:'plan' as const,rootId,directory:request.directory,base:await head(request.directory),
+      modelName:model.model,automatic:request.automatic,plan:tasks,
+      sourceId:runs.registrations(project).find(item=>item.id===rootId)?.sourceId
+    } : undefined
+    validate(request)
+    const [record] = decisions.receive(sessionId, id, '하위 작업 계획 확인', action, model.id, binding, owner)
     if (record.status === 'waiting') {
       if (!await decisions.waitForApproval(sessionId, id, shutdown)) throw new Error('작업 계획을 취소했습니다.')
       validate(request)
       decisions.claimContinuation(sessionId, id, action, model.id, binding)
     } else if (record.status !== 'automatic') throw new Error('계획 승인을 확인하세요.')
     validate(request)
+    return identify(tasks)
+  }
+  function identify(tasks: Task[]) {
     const ids = new Map(tasks.map(task => [task.id, randomUUID()]))
     return tasks.map(task => ({ id:ids.get(task.id)!, prompt:task.prompt,
       dependsOn:task.dependsOn.map(parent => ids.get(parent)!) }))
   }
 
+  function identifyEdit(plan: Recovery['plan'], name:string) {
+    const tasks = parsePlan(JSON.stringify({tasks:plan}))
+    if (tasks.length !== 1 || tasks[0].id !== name || tasks[0].dependsOn.length) throw new Error('편집 단계가 변경되었습니다.')
+    return tasks
+  }
+
   const active = new Set<string>()
   const tails = new Map<string, Promise<void>>()
-  async function edit(project: string, rootId: string, planned: boolean, registration?: Registration, interruption?: AbortSignal) {
+  async function edit(project: string, rootId: string, planned: boolean, registration?: Registration, interruption?: AbortSignal, recovery?:Recovery) {
     const root = runs.list().find(row => row.id === rootId && row.project === project)
     if (!root?.sessionId || root.status !== 'completed' || (root.messageId ?? root.id) !== rootId)
       throw new Error('완료된 원본 요청을 선택하세요.')
@@ -220,7 +263,8 @@ export function createCodingService(
     if (!model || model.provider !== root.provider || model.model !== root.modelName)
       throw new Error('CLI 모델로 새 대화를 진행한 후 편집하세요.')
     const directory = projects.resolveWorkspace(project, '.')
-    const request: Request = { project, rootId, directory, model, prompt: registration?.prompt ?? root.prompt, planned, interruption,
+    const request: Request = { project, rootId, directory, model, prompt: recovery?.binding.prompt ?? registration?.prompt ?? root.prompt, planned, interruption,
+      recovery,expectedBase:recovery?.base,
       automatic: decisions.settings(project).selfDrive }
     const sessionId = root.sessionId
     active.add(rootId)
@@ -265,7 +309,27 @@ export function createCodingService(
         }
       }
       validate(request)
-      const tasks = planned ? await propose(request, sessionId) : [{ id:randomUUID(), prompt:request.prompt, dependsOn:[] }]
+      let tasks: Task[]
+      if (recovery) {
+        const {id,base,binding,action} = recovery
+        const changed = () => new Error('원 요청이나 승인 조건이 달라 재개할 수 없습니다.')
+        if (binding.prompt !== root.prompt || recovery.directory !== directory || recovery.modelName !== model.model || binding.modelId !== model.id ||
+          binding.provider !== model.provider || binding.project !== project || recovery.automatic !== request.automatic ||
+          !existing.has(id) || await head(directory) !== base) throw changed()
+        if (recovery.kind === 'plan') {
+          tasks = identify(parsePlan(JSON.stringify({tasks:recovery.plan})))
+        } else {
+          const prior = runs.list().find(item=>item.id===id && item.sessionId===sessionId && item.project===project)
+          if (!prior || prior.status !== 'cancelled' || prior.steps.length!==1 || prior.messageId!==rootId ||
+              prior.modelId!==model.id || prior.revisionId!==recovery.sourceId || await runs.reviewChanges(project,id) ||
+              recovery.preset!==decisions.settings(project).presets[model.provider]) throw changed()
+          tasks = identifyEdit(recovery.plan,prior.steps[0].name)
+        }
+        validate(request)
+        if (runs.registrations(project).find(item=>item.id===rootId)?.sourceId !== recovery.sourceId) throw changed()
+        decisions.claimContinuation(sessionId,id,action,model.id,binding)
+        existing.delete(id)
+      } else tasks = planned ? await propose(request, sessionId) : [{ id:randomUUID(), prompt:request.prompt, dependsOn:[] }]
       for (const task of tasks) pending.set(task.id, { ...request, prompt:task.prompt })
       try {
         const states = await queue.enqueue({ project, sessionId, messageId:rootId, tasks })
@@ -332,7 +396,26 @@ export function createCodingService(
     jobs.add(job)
     try { await job } finally { jobs.delete(job) }
   }
+  function recoverable(sessionId:string, id:string) {
+    if (!existing.has(id)) return
+    try {
+      const saved = decisions.pendingCoding(sessionId,id)
+      if (runs.list().some(run=>run.id===saved.rootId && run.sessionId===sessionId && run.project===saved.binding.project))
+        return {...saved,id}
+    } catch { /* No verifiable, unconsumed approval. */ }
+  }
   return {
+    resumable(sessionId:string) {
+      return decisions.list(sessionId).filter(row=>recoverable(sessionId,row.id)).map(row=>row.id)
+    },
+    async resume(sessionId:string,id:string) {
+      shutdown.throwIfAborted()
+      const owner = recoverable(sessionId,id)
+      if (!owner) throw new Error('재개할 승인을 확인하세요.')
+      const job = edit(owner.binding.project,owner.rootId,owner.kind==='plan',undefined,undefined,owner)
+      jobs.add(job)
+      try { await job } finally { jobs.delete(job) }
+    },
     dispatch,
     pendingReports: queue.pendingReports,
     markProcessed: queue.markProcessed,
