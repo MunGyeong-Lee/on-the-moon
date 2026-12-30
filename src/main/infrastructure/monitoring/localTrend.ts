@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import { createHash } from 'node:crypto'
 import { request } from 'node:http'
 
@@ -39,11 +40,14 @@ function post(url: string, body: string, type: string, signal: AbortSignal): Pro
   })
 }
 
+// An accepted import can remain invisible to export for several seconds.
+// Keep only opaque sample keys across cancelled dashboard refreshes.
+const pending = new Map<string, number>()
 const syncing = new Set<string>()
 
 export async function syncTrend(address: string, project: string, rows: Row[], signal: AbortSignal): Promise<Hour[]> {
   const origin = normalizeAddress(address)
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)])
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(15000)])
   deadline.throwIfAborted()
   if (!project.trim()) throw new Error('Invalid project')
   const scope = digest(project)
@@ -95,16 +99,29 @@ async function synchronize(origin: string, scope: string, rows: Row[], deadline:
     return found
   }
   let actual = await read()
+  const now = Date.now()
+  for (const [key, until] of pending) if (until <= now) pending.delete(key)
+  const keyFor = (id: string) => origin + '/' + id
+  const sending: string[] = []
   const missing = []
   for (const [call, row] of expected) {
-    if (!actual.has(call)) missing.push(JSON.stringify({
+    if (actual.has(call) || pending.has(keyFor(call))) continue
+    sending.push(keyFor(call))
+    missing.push(JSON.stringify({
       metric: { __name__: metric, project: scope, call }, timestamps: [row.time], values: [row.value]
     }))
   }
   if (missing.length) {
+    deadline.throwIfAborted()
+    for (const key of sending) pending.set(key, now + 60_000)
     await post(origin + '/api/v1/import', missing.join('\n') + '\n', 'application/json', deadline)
+  }
+  for (const ms of [0, 100, 250, 500, 1000, 2000, 3000, 4000]) {
+    if (actual.size === expected.size) break
+    if (ms) await delay(ms, undefined, { signal: deadline })
     actual = await read()
   }
+  for (const id of actual.keys()) pending.delete(keyFor(id))
   if (actual.size !== expected.size) throw new Error('Trend incomplete')
   const hours = new Map<number, Hour>()
   for (const {time, value} of actual.values()) {

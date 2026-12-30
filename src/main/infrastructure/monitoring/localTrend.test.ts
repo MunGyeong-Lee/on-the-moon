@@ -1,7 +1,10 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import { createServer, type RequestListener } from 'node:http'
 import { once } from 'node:events'
-import { expect, it, onTestFinished } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { normalizeAddress, syncTrend } from './localTrend'
+
+vi.mock('node:timers/promises', () => ({ setTimeout: vi.fn(async () => {}) }))
 
 async function stub(handler: RequestListener) {
   const server = createServer(handler)
@@ -77,6 +80,7 @@ it('rejects missing readback and cancels an outstanding request', async () => {
     else res.end()
   })
   await expect(syncTrend(address,project,[row],signal)).rejects.toThrow(/incomplete/)
+  expect(delay).toHaveBeenCalled()
   hang = true
   await expect(syncTrend(address,project,[row],controller.signal)).rejects.toThrow()
 })
@@ -89,4 +93,24 @@ it('blocks overlapping deliveries and releases the project after cancellation', 
   controller.abort()
   await expect(first).rejects.toThrow()
   expect(await syncTrend(address,project,[],signal)).toEqual([])
+})
+
+it('reads through delayed visibility after a cancelled import without resending', async () => {
+  const controller = new AbortController()
+  let imports = 0, reads = 0, sample = ''
+  const address = await stub(async (req,res) => {
+    if (req.url === '/api/v1/import') {
+      imports++
+      for await (const chunk of req) sample += chunk
+      controller.abort()
+      res.end()
+    } else {
+      reads++
+      res.end(reads >= 5 ? sample : '')
+    }
+  })
+  await expect(syncTrend(address,project,[row],controller.signal)).rejects.toThrow()
+  for (let i=0;i<2;i++) expect(await syncTrend(address,project,[row],signal))
+    .toEqual([{hour:0,calls:1,tokens:0}])
+  expect(imports).toBe(1)
 })
