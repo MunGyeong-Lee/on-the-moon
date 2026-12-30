@@ -9,7 +9,7 @@ import { createConversationRepository } from '../src/main/modules/conversation/r
 import { createMessageRepository } from '../src/main/modules/conversation/repository/messageRepository.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { _electron as electron } from 'playwright-core'
-import { appendFile, mkdir, mkdtemp, readFile, realpath, writeFile, rm } from 'node:fs/promises'
+import { appendFile, lstat, readdir, mkdir, mkdtemp, readFile, realpath, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -140,7 +140,7 @@ esac
   {
     const home=join(dir,'empty-start')
     const file=join(home,'moon.sqlite')
-    const archiveId=randomUUID()
+    let archiveId
     const name='내 프로젝트'
     async function expectEmpty(view){
       await view.getByLabel('프로젝트 이름',{exact:true}).waitFor()
@@ -165,15 +165,17 @@ esac
     assert.deepEqual(await view.evaluate(()=>window.moon.listSessions()),sessions)
     await app.close()
 
-    // Simulate persisted state after removing the final project with statistics retained.
     const db=new DatabaseSync(file)
     try {
-      db.prepare('DELETE FROM sessions WHERE id=?').run(sessions[0].id)
-      db.prepare('DELETE FROM projects WHERE name=?').run(name)
       db.prepare('INSERT INTO call_usage VALUES (?,?,?,?,?,?,?,?,?,?)')
         .run('old-call',name,'old-run','fixture','openai',Date.now(),731,'api',1,null)
-      db.prepare('INSERT INTO metric_archives(call_id,archive_id,legacy) VALUES(?,?,0)').run('old-call',archiveId)
+      archiveId=db.prepare('SELECT mainId FROM projects WHERE name=?').get(name).mainId
     } finally { db.close() }
+    view=await open(home)
+    await view.getByRole('button',{name:'프로젝트 삭제'}).click()
+    await view.getByText('통계만 남기고 삭제',{exact:true}).click()
+    await expectEmpty(view)
+    await app.close()
     view=await open(home)
     await expectEmpty(view)
     await view.getByRole('button',{name:'보존 통계',exact:true}).click()
@@ -183,6 +185,50 @@ esac
     assert.equal(await dashboard.getByLabel('VictoriaMetrics 주소').count(),0)
     await dashboard.getByRole('button',{name:'대시보드 닫기'}).click()
     await expectEmpty(view)
+    await view.getByLabel('프로젝트 이름',{exact:true}).fill(name)
+    await view.getByRole('button',{name:'프로젝트 추가'}).click()
+    await view.locator('main textarea').waitFor()
+    const [fresh]=await view.evaluate(()=>window.moon.listSessions())
+    assert.notEqual(fresh.id,sessions[0].id)
+    await assert.rejects(view.evaluate(input=>window.moon.deleteProject(input),
+      {project:name,sessionId:sessions[0].id,scope:'all'}))
+    assert.equal((await view.evaluate(project=>window.moon.dashboard({project,from:0,to:Date.now()+1}),name)).totals.calls,0)
+    await view.getByRole('button',{name:'프로젝트 삭제'}).click()
+    await view.getByLabel('삭제 범위').selectOption('all')
+    await view.getByText('전체 기록 삭제',{exact:true}).click()
+    await expectEmpty(view)
+    await app.close()
+    view=await open(home)
+    await expectEmpty(view)
+    await app.close()
+  }
+  {
+    // Deliver a delayed session response from the former workspace after explicit deletion.
+    const home=join(dir,'retired-home')
+    const view=await openLegacy(home)
+    await view.locator('main textarea').waitFor()
+    await app.evaluate(({ipcMain})=>{
+      ipcMain.removeHandler('sessions:create')
+      globalThis.previousSessionWaiting=new Promise(waiting=>{
+        ipcMain.handle('sessions:create',()=>new Promise(resolve=>{
+          globalThis.releasePreviousSession=()=>resolve({id:'home',project:'내 프로젝트'})
+          waiting()
+        }))
+      })
+    })
+    await view.locator('button[aria-label="새 대화"]').click()
+    await app.evaluate(()=>globalThis.previousSessionWaiting)
+    await view.getByRole('button',{name:'프로젝트 삭제'}).click()
+    await view.getByText('통계만 남기고 삭제',{exact:true}).click()
+    await view.getByLabel('프로젝트 이름',{exact:true}).waitFor()
+    await app.evaluate(()=>globalThis.releasePreviousSession())
+    assert.deepEqual(await view.evaluate(()=>window.moon.listSessions()),[])
+    await view.getByLabel('프로젝트 이름',{exact:true}).waitFor()
+    assert.equal(await view.evaluate(()=>JSON.parse(localStorage.getItem('moon.workspace.v1')).state.current),'')
+    await app.close()
+    const reopened=await open(home)
+    await reopened.getByLabel('프로젝트 이름',{exact:true}).waitFor()
+    assert.deepEqual(await reopened.evaluate(()=>window.moon.listSessions()),[])
     await app.close()
   }
   {
@@ -440,6 +486,177 @@ esac
     await inspect('이웃','승인됨')
     await select('격리 검사')
     await inspect('외부','응답 대기')
+    await app.close()
+  }
+  {
+    const home = join(dir,'retention-fixture')
+    const projects = ['취소 검사','실패 검사','통계 검사','전체 검사']
+    const marker = 'SYNTH_AUTH_65_X7Q29'
+    const initial = new Map()
+    async function snapshot(folder) {
+      const rows = []
+      for (const name of (await readdir(folder,{recursive:true})).sort()) {
+        const path = join(folder,name)
+        rows.push([name,(await lstat(path)).isDirectory() ? null : await readFile(path)])
+      }
+      return rows
+    }
+    async function check(project) {
+      assert.deepEqual(await snapshot(join(dir,project)),initial.get(project))
+    }
+    const setup = await openLegacy(home)
+    const sessions = []
+    for (const project of projects) {
+      const folder = join(dir,project)
+      await mkdir(folder)
+      await writeFile(join(folder,'source.txt'),project)
+      await mkdir(join(folder,'a','b'),{recursive:true})
+      await writeFile(join(folder,'.hidden'),'hidden-'+project)
+      await writeFile(join(folder,'a','b','.raw'),Buffer.from([0,255,128,13,10,0,1]))
+      initial.set(project,await snapshot(folder))
+      sessions.push(await setup.evaluate(name=>window.moon.createSession(name),project))
+      await app.evaluate(({dialog},path)=>{
+        dialog.showOpenDialog = async ()=>({canceled:false,filePaths:[path]})
+      },folder)
+      assert.equal(await setup.evaluate(name=>window.moon.workspace.choose(name),project),folder)
+    }
+    const target = '동명 재생성 검사'
+    const original = await setup.evaluate(name=>window.moon.createSession(name),target)
+    await setup.evaluate(rows=>{
+      const key = 'moon.workspace.v1'
+      const saved = JSON.parse(localStorage.getItem(key))
+      for (const {id} of rows) {
+        saved.state.owners['legacy-'+id] = id
+        saved.state.sessionModels[id] = 'fixture'
+      }
+      localStorage.setItem(key,JSON.stringify(saved))
+    },sessions)
+    await app.close()
+    const db = new DatabaseSync(join(home,'moon.sqlite'))
+    try {
+      db.exec(`CREATE TRIGGER fail_retention BEFORE DELETE ON sessions WHEN OLD.project='실패 검사'
+        BEGIN SELECT RAISE(ABORT,'Bearer ${marker}'); END`)
+      assert.throws(()=>db.exec("DELETE FROM sessions WHERE project='실패 검사'"),new RegExp(marker))
+
+      const insert = db.prepare('INSERT INTO call_usage VALUES (?,?,?,?,?,?,?,?,?,?)')
+      for (const [i,project] of projects.entries())
+        insert.run('retention-'+i,project,'run-'+i,'fixture','openai',1000,10+i,'api',0.25,null)
+    } finally { db.close() }
+    const stale = await open(home)
+    await stale.getByRole('button',{name:target,exact:true}).click()
+    await stale.getByRole('button',{name:'프로젝트 삭제'}).click()
+    const confirm = stale.getByRole('dialog',{name:/프로젝트를 삭제할까요/})
+    await confirm.getByLabel('삭제 범위').selectOption('all')
+    const request = {project:target,sessionId:original.id,scope:'all'}
+    // Delay the refresh until the old confirmation reaches the real IPC handler.
+    await app.evaluate(({BrowserWindow})=>{
+      const contents = BrowserWindow.getAllWindows()[0].webContents
+      const send = contents.send.bind(contents)
+      contents.send = (channel,...args)=>{
+        if (channel!=='moon:changed') send(channel,...args)
+      }
+      globalThis.refreshRetention = ()=>send('moon:changed')
+    })
+    await stale.evaluate(input=>window.moon.deleteProject(input),request)
+    const replacement = await stale.evaluate(name=>window.moon.createSession(name),target)
+    assert.notEqual(replacement.id,original.id)
+    await confirm.getByText('전체 기록 삭제').click()
+    await confirm.getByRole('alert').waitFor()
+    await app.evaluate(()=>globalThis.refreshRetention())
+    await confirm.waitFor({state:'hidden'})
+    await assert.rejects(stale.evaluate(input=>window.moon.deleteProject(input),request))
+    await assert.rejects(stale.evaluate(project=>window.moon.deleteProject({project,scope:'all'}),target))
+    assert.ok((await stale.evaluate(()=>window.moon.listSessions())).some(row=>row.id===replacement.id))
+    await app.close()
+    const view = await open(home)
+    const button = name=>view.getByRole('button',{name,exact:true})
+    const modal = view.getByRole('dialog',{name:/프로젝트를 삭제할까요/})
+    await button('내 프로젝트').click()
+    assert.equal(await button('프로젝트 삭제').count(),1)
+    const beforeSwitch = await view.evaluate(()=>window.moon.listSessions())
+    await button(projects[0]).click()
+    await button('프로젝트 삭제').click()
+    await modal.getByLabel('삭제 범위').selectOption('all')
+    // Native modal blocks pointer input, so dispatch the navigation event directly.
+    await view.locator('button').filter({hasText:/^실패 검사$/}).evaluate(el=>
+      el.dispatchEvent(new MouseEvent('click',{bubbles:true})))
+    await modal.waitFor({state:'hidden'})
+    await view.locator('main header').getByText(projects[1],{exact:true}).waitFor()
+    assert.deepEqual(await view.evaluate(()=>window.moon.listSessions()),beforeSwitch)
+    for (const project of projects.slice(0,2)) {
+      await check(project)
+      const {totals} = await view.evaluate(project=>window.moon.dashboard({project,from:0,to:2000}),project)
+      assert.equal(totals.calls,1)
+    }
+    await button(target).click()
+    await button('프로젝트 삭제').click()
+    await modal.getByText('취소',{exact:true}).click()
+    await button('프로젝트 삭제').click()
+    await modal.getByLabel('삭제 범위').selectOption('all')
+    // Simulate a session change while the native modal blocks pointer interaction.
+    await view.locator('button[aria-label="새 대화"]').evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true})))
+    await modal.waitFor({state:'hidden'})
+    await button('프로젝트 삭제').click()
+    assert.equal(await modal.getByLabel('삭제 범위').inputValue(),'metrics')
+    await modal.getByLabel('삭제 범위').selectOption('all')
+    await modal.getByText('전체 기록 삭제').click()
+    await view.locator('main header').getByText('내 프로젝트',{exact:true}).waitFor()
+    assert.ok(!(await view.evaluate(()=>window.moon.listSessions())).some(row=>row.project===target))
+    for (const [i,project] of projects.entries()) {
+      await check(project)
+      await button(project).click()
+      await button('프로젝트 삭제').click()
+      await modal.getByText(/미반영 격리 변경/).waitFor()
+      const range = modal.getByLabel('삭제 범위')
+      assert.equal(await range.inputValue(),'metrics')
+      if (i===0) {
+        await range.selectOption('all')
+        await modal.getByText('취소',{exact:true}).click()
+      } else if (i===1) {
+        await modal.getByText('통계만 남기고 삭제').click()
+        await modal.getByRole('alert').waitFor()
+        assert.ok(!(await view.locator('body').innerText()).includes(marker))
+        await check(project)
+        await modal.getByText('취소',{exact:true}).click()
+      } else {
+        if (i===3) await range.selectOption('all')
+        await modal.getByText(i===3?'전체 기록 삭제':'통계만 남기고 삭제').click()
+        await view.getByRole('region',{name:'작업 폴더'}).waitFor()
+        await view.locator('main header').getByText('내 프로젝트',{exact:true}).waitFor()
+        assert.equal(await button(project).count(),0)
+        const saved = await view.evaluate(()=>JSON.parse(localStorage.getItem('moon.workspace.v1')).state)
+        assert.equal(saved.current,'home')
+        assert.equal(saved.owners['legacy-'+sessions[0].id],sessions[0].id)
+        assert.equal(saved.sessionModels[sessions[0].id],'fixture')
+        assert.ok(!saved.sessions.some(row=>row.project===project))
+        assert.ok(!Object.values(saved.owners).includes(sessions[i].id))
+        assert.ok(!Object.hasOwn(saved.sessionModels,sessions[i].id))
+        await check(project)
+        continue
+      }
+      await button(project).waitFor()
+      await check(project)
+    }
+    await app.close()
+    const reopened = await open(home)
+    const remaining = await reopened.evaluate(()=>window.moon.listSessions())
+    for (const [i,project] of projects.entries()) {
+      assert.equal(remaining.some(row=>row.id===sessions[i].id),i<2)
+      const totals = await reopened.evaluate(async project=>{
+        const period={project,from:0,to:2000}
+        const current=await window.moon.dashboard(period)
+        const archive=current.archives.find(row=>row.name===project)
+        if(!archive)return current.totals
+        if(current.totals.calls)throw new Error('보존 통계 혼입')
+        await window.moon.createSession(project)
+        if((await window.moon.dashboard(period)).totals.calls)throw new Error('동명 통계 혼입')
+        return (await window.moon.dashboard({...period,archiveId:archive.id})).totals
+      },project)
+      assert.equal(totals.calls,i===3?0:1)
+      if (i!==3) assert.equal(totals.tokens,10+i)
+      await check(project)
+      assert.equal(await readFile(join(dir,project,'source.txt'),'utf8'),project)
+    }
     await app.close()
   }
   const page = await openLegacy()

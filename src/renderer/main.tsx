@@ -1,3 +1,4 @@
+import { DeleteProject } from './DeleteProject'
 import { Dashboard } from './Dashboard'
 import { Workspace } from './Workspace'
 import { Budget } from './Budget'
@@ -104,7 +105,13 @@ function ResumePanel({run,session,project,busy,resume}:{
   </section>
 }
 
-function App(){
+function WorkspaceRoot(){
+  const [revision,setRevision]=useState(0)
+  return <App key={revision} reload={()=>setRevision(value=>value+1)}/>
+}
+
+function App({reload}:{reload:()=>void}){
+  const retired=useRef(false)
   const [dashboard,showDashboard]=useState(false)
   const {sessions,current,owners,sessionModels}=workspace()
   const [models,setModels]=useState<Model[]>([])
@@ -223,7 +230,7 @@ function App(){
       const request=++version
       try{
         const [list,records,stored,appDefaults]=await Promise.all([api.listModels(),api.listRuns(),api.listSessions(),api.agentDefaults()])
-        if(version!==request)return
+        if(retired.current || version!==request)return
         workspace.setState(state=>({sessions:stored,current:stored.some(s=>s.id===state.current)?state.current:stored.at(-1)?.id??''}))
         const choice=manualChoice.current
         if(choice && (choice.sessionId!==workspace.getState().current ||
@@ -247,9 +254,24 @@ function App(){
     pick('')
     workspace.setState({current:id})
   }
+  function projectDeleted(){
+    retired.current=true
+    resetChoice()
+    workspace.setState(state=>{
+      const removed = new Set(sessions.filter(row=>row.project===project).map(row=>row.id))
+      return {
+        sessions:state.sessions.filter(row=>!removed.has(row.id)),
+        current:removed.has(state.current)?'':state.current,
+        owners:Object.fromEntries(Object.entries(state.owners).filter(([,id])=>!removed.has(id))),
+        sessionModels:Object.fromEntries(Object.entries(state.sessionModels).filter(([id])=>!removed.has(id)))
+      }
+    })
+    reload()
+  }
   async function add(project:string){
     try {
       const session=await api.createSession(project)
+      if(retired.current)return
       resetChoice()
       workspace.setState(state=>({sessions:[session,...state.sessions.filter(s=>s.id!==session.id)],current:session.id}))
       pick('')
@@ -306,6 +328,7 @@ function App(){
         }}><input autoFocus required name="project" maxLength={60} placeholder="이름 입력 후 Enter" aria-label="프로젝트 이름"/></form>}
         {projects.map(name=><button key={name} className={name===project?'active':''} onClick={()=>open(sessions.find(s=>s.project===name)!.id)}><Folder/>{name}</button>)}
         {ready && <Workspace key={project} project={project}/>}
+        {ready && <DeleteProject key={JSON.stringify([project,current])} project={project} sessionId={current} deleted={projectDeleted}/>}
         <div className="sectionTitle">대화 세션<button aria-label="새 대화" onClick={()=>add(project)}><SquarePen/></button></div>
         {sessions.filter(s=>s.project===project).map(s=><button key={s.id} className={current===s.id?'active':''} onClick={()=>open(s.id)}><MessageSquare/>{title(s)}</button>)}
       </div>
@@ -388,4 +411,4 @@ function App(){
     {settings&&<Models models={models} current={model?.id??''} close={()=>showSettings(false)} select={autoSelect}/>}
   </>
 }
-createRoot(document.getElementById('root')!).render(<App/>)
+createRoot(document.getElementById('root')!).render(<WorkspaceRoot/>)
