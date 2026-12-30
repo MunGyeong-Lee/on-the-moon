@@ -27,6 +27,9 @@ export function createModelRepository(db: DatabaseSync) {
 
   return {
     save,
+    isLegacyApi(id: string) {
+      return Boolean(db.prepare("SELECT 1 FROM models WHERE id=? AND mode='api'").get(id))
+    },
     find(id: string) {
       const row = db.prepare(`SELECT ${columns} FROM models WHERE id=?`).get(id)
       if (row && row.mode !== 'cli') throw new Error(selectCliMessage)

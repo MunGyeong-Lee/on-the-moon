@@ -56,6 +56,7 @@ export function createProviders(
   }
 
   return {
+    isLegacyApi: repo.isLegacyApi,
     list: (): Model[] => repo.list(),
     save,
     remove(id: string): void {
