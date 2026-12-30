@@ -152,7 +152,8 @@ export function createInspection(runs: ReturnType<typeof createRuns>, projects: 
   return {
     request(project:string, runId:string, revision:string, expected:string) {
       if (active.has(runId)) throw new Error('검수 중입니다.')
-      const job = inspect(project,runId,revision,expected).finally(() => active.delete(runId))
+      const job = runs.withInspection(project, runId, () => inspect(project, runId, revision, expected))
+        .finally(() => active.delete(runId))
       active.set(runId,job)
       return job
     },

@@ -267,12 +267,36 @@ it('restores pending work and only applies or discards the reviewed version', as
     expect(readFileSync(join(root,'text'),'utf8')).toBe('before')
     expect(readFileSync(file,'utf8')).toBe('pending')
     const second = (await restored.review('p','b'))!
-    await restored.finish('p','b',second.revision,'discard')
+    const hold = gate()
+    const inspecting = restored.withInspection('p','a', async () => {
+      await hold.wait
+      throw new Error('late failure')
+    })
+    const unexpected = vi.fn()
+    try {
+      for (const action of ['discard','apply'] as const)
+        await expect(restored.finish('p','a',first.revision,action)).rejects.toThrow('검수가 끝난 뒤')
+      await expect(restored.withInspection('p','a',unexpected)).rejects.toThrow()
+      const finishing = restored.finish('p','b',second.revision,'discard')
+      await expect(restored.withInspection('p','b',unexpected)).rejects.toThrow()
+      await expect(restored.finish('p','b',second.revision,'discard')).rejects.toThrow()
+      await finishing
+      expect(unexpected).not.toHaveBeenCalled()
+      expect(createReviewRepository(db).all().map(row => row.runId)).toEqual(['a'])
+    } finally {
+      hold.release()
+      await expect(inspecting).rejects.toThrow('late failure')
+    }
     const before = (await restored.review('p','a'))!
     writeFileSync(file,'review again')
     await expect(restored.finish('p','a',before.revision,'discard')).rejects.toThrow()
     const latest = (await restored.review('p','a'))!
-    await restored.finish('p','a',latest.revision,'apply')
+    await expect(restored.withInspection('p','a',async () =>
+      (await restored.review('p','a'))?.revision === latest.revision)).resolves.toBe(true)
+    const applying = restored.finish('p','a',latest.revision,'apply')
+    await expect(restored.withInspection('p','a',unexpected)).rejects.toThrow()
+    await applying
+    expect(unexpected).not.toHaveBeenCalled()
     expect(readFileSync(join(root,'text'),'utf8')).toBe('review again')
     expect(readFileSync(join(root,'unrelated'),'utf8')).toBe('keep')
     expect(createReviewRepository(db).all()).toEqual([])
