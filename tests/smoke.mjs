@@ -220,6 +220,69 @@ esac
     await view.locator('main textarea').waitFor()
     await app.close()
   }
+  {
+    const home = join(dir,'session-sharing')
+    const setup = await open(home)
+    const sessions = await setup.evaluate(async () => [
+      await window.moon.createSession('공유 검사'),
+      await window.moon.createSession('공유 검사'),
+      await window.moon.createSession('격리 검사')
+    ])
+    await app.close()
+    const db = new DatabaseSync(join(home,'moon.sqlite'))
+    try {
+      const message = db.prepare('INSERT INTO messages(messageId,sessionId,project,prompt,response) VALUES(?,?,?,?,?)')
+      const run = db.prepare('INSERT INTO runs(id,snapshot) VALUES(?,?)')
+      const decision = db.prepare(`INSERT INTO decisions
+        (id,sessionId,requestId,kind,status,title,reason,createdAt) VALUES (?,?,?,?,?,?,?,?)`)
+      for (const [index,{id:sessionId,project}] of sessions.entries()) {
+        const id = ['원본','이웃','외부'][index]
+        message.run(id,sessionId,project,id+' 질문',id+' 답변')
+        const row = {id,messageId:id,sessionId,project,modelId:'fixture',status:'completed',createdAt:index+1,steps:[]}
+        if (index!==1) {
+          row.registration = {id:id+'-task',sourceId:id,prompt:id+' 작업',status:'queued'}
+          decision.run(id,sessionId,id,'decision','waiting',id+' 결정',id+' 비공개 사유',Date.now())
+        }
+        run.run(id,JSON.stringify(row))
+      }
+    } finally { db.close() }
+    const view = await open(home)
+    const side = view.locator('aside')
+    const select = name => view.locator('nav.sidebar').getByRole('button',{name,exact:true}).click()
+    const tab = name => side.getByRole('button',{name,exact:true}).click()
+    async function inspect(session,status) {
+      await select(session+' 질문')
+      const chat = view.locator('main')
+      await chat.getByText(session+' 답변',{exact:true}).waitFor()
+      if (session!=='원본') assert.doesNotMatch(await chat.innerText(),/원본 질문|원본 답변/)
+      const source = session==='외부'?'외부':'원본'
+      const foreign = session==='외부'?/원본 작업|원본 결정/:/외부 작업|외부 결정/
+      await tab('작업 큐')
+      await side.getByText(source+' 작업 · 대기',{exact:true}).waitFor()
+      assert.doesNotMatch(await side.innerText(),foreign)
+      await tab('결정사항')
+      const item = side.locator(session==='이웃'?'.decision.sharedDecision':'.decision:not(.sharedDecision)')
+        .filter({hasText:source+' 결정'})
+      await item.getByText('AI 결정 · '+status,{exact:true}).waitFor()
+      assert.doesNotMatch(await side.innerText(),foreign)
+      if (session==='이웃') {
+        assert.doesNotMatch(await side.innerText(),/원본 비공개 사유|원본 질문|원본 답변/)
+        assert.equal(await item.locator('button,input,textarea').count(),0)
+      } else {
+        await item.getByText(source+' 비공개 사유',{exact:true}).waitFor()
+      }
+      return item
+    }
+    await select('공유 검사')
+    await inspect('이웃','응답 대기')
+    const original = await inspect('원본','응답 대기')
+    await original.getByRole('button',{name:'승인',exact:true}).click()
+    await original.getByText('AI 결정 · 승인됨',{exact:true}).waitFor()
+    await inspect('이웃','승인됨')
+    await select('격리 검사')
+    await inspect('외부','응답 대기')
+    await app.close()
+  }
   const page = await open()
   const readLimit = view => view.evaluate(() => window.moon.orchestration.limit())
   assert.equal(await readLimit(page), 3)
