@@ -133,7 +133,13 @@ export function executeCli(file: string, args: string[],
     failure ??= error
     stop()
   }
+  // EMFILE/ENFILE leave stdio unset. Node still emits error followed by close.
+  child.once('error', (error: NodeJS.ErrnoException) => {
+    // The original error can include command arguments.
+    fail(Object.assign(new Error('CLI 실행 실패'), { code: error.code }))
+  })
   for (const stream of [child.stdout, child.stderr]) {
+    if (!stream) continue
     let bytes = 0
     stream.on('error', fail)
     stream.on('data', (chunk: Buffer) => {
@@ -142,8 +148,7 @@ export function executeCli(file: string, args: string[],
       else if (stream === child.stdout) chunks.push(chunk)
     })
   }
-  child.stdin.on('error', fail)
-  child.once('error', fail)
+  child.stdin?.on('error', fail)
   child.once('close', code => {
     const error = failure ?? (code === 0 && !signal.aborted ? null : new Error('CLI 실행 중단'))
     done(error, error ? '' : Buffer.concat(chunks).toString('utf8'))
@@ -179,11 +184,11 @@ export async function runCoding(model: Model, cwd: string, prompt: string, signa
     })
     child.once('close', code => {
       if (signal.aborted) reject(signal.reason)
-      else if (code === 0) resolve()
+      else if (code === 0 && child.stdin) resolve()
       else reject(failure)
     })
-    child.stdin.on('error', stop)
-    child.stdin.end(prompt)
+    child.stdin?.on('error', stop)
+    child.stdin?.end(prompt)
   })
   await validate(cwd)
   signal.throwIfAborted()

@@ -3,10 +3,50 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createWorktree, git } from '../git/worktrees'
-import { execFile } from 'node:child_process'
+import { EventEmitter, getEventListeners } from 'node:events'
+import { PassThrough } from 'node:stream'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { promisify } from 'node:util'
 import { cli } from './cli'
-import { readOnlySandbox, runCoding } from './coding'
+import { executeCli, readOnlySandbox, runCoding } from './coding'
+
+vi.mock('node:child_process', async original => {
+  const child = await original<typeof import('node:child_process')>()
+  return { ...child, spawn: vi.fn(child.spawn) }
+})
+
+function failNextSpawn(code: string, syscall = 'spawn fixture', pid?: number) {
+  vi.mocked(spawn).mockImplementationOnce(() => {
+    const child = Object.assign(new EventEmitter(), {
+      pid, stdin: code === 'EAGAIN' ? new PassThrough() : undefined
+    })
+    process.nextTick(() => {
+      child.emit('error', Object.assign(new Error('private-argument'), {
+        code, syscall, spawnargs: ['private-argument']
+      }))
+      child.emit('close', -1)
+    })
+    return child as unknown as ChildProcess
+  })
+}
+
+it.each(['EMFILE', 'ENFILE'])('settles %s once without pipes and leaves other calls usable', async code => {
+  const controller = new AbortController()
+  const options = { cwd: tmpdir(), env: {}, signal: controller.signal, maxBuffer: 128 }
+  const done = vi.fn()
+  failNextSpawn(code)
+  executeCli('fixture', [], options, done)
+  controller.abort()
+  const result = await new Promise<string>((resolve, reject) => {
+    executeCli(process.execPath, ['-e', "process.stdout.write('ok')"],
+      { ...options, signal: new AbortController().signal },
+      (error, output) => error ? reject(error) : resolve(output)).stdin.end()
+  })
+  expect(result).toBe('ok')
+  expect(done).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code, message: 'CLI 실행 실패' }), '')
+  expect(done.mock.calls[0][0]).not.toHaveProperty('spawnargs')
+  expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+})
 
 describe.runIf(process.platform === 'darwin')('isolated CLI editing', () => {
   let directory: string, root: string, cwd: string, bin: string
@@ -118,6 +158,24 @@ unlink escape`)
       expect(await readFile(join(cwd, '.git'), 'utf8')).toBe(marker)
       expect(await readFile(outside, 'utf8')).toBe('protected')
     })
+
+  it.each([
+    ['EMFILE', 'spawn fixture', undefined, false],
+    ['ENFILE', 'spawn fixture', undefined, false],
+    ['EAGAIN', 'spawn fixture', undefined, true],
+    ['EAGAIN', 'write', undefined, false],
+    ['EAGAIN', 'spawn fixture', 123, false]
+  ] as const)('classifies %s from %s with pid %s without retrying in the adapter', async (code, syscall, pid, retry) => {
+    await fake('codex', 'exit 1')
+    vi.mocked(spawn).mockClear()
+    failNextSpawn(code, syscall, pid)
+    const error = await runCoding(model, cwd, 'private-request', signal).catch(reason => reason)
+    expect(error.message).toBe('격리된 CLI 편집에 실패했습니다.')
+    expect(error.code).toBe(retry ? 'SPAWN_NOT_STARTED' : undefined)
+    expect(error).not.toHaveProperty('spawnargs')
+    expect(spawn).toHaveBeenCalledTimes(1)
+    expect(getEventListeners(signal, 'abort')).toHaveLength(0)
+  })
 
   it('rejects a worktree with a replaced owner record before launching', async () => {
     const admin = (await git(cwd, ['rev-parse', '--absolute-git-dir'])).trim()
