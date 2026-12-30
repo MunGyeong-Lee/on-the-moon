@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import { git } from '../../../infrastructure/git/worktrees'
 import { runCoding } from '../../../infrastructure/llm/coding'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -12,6 +13,10 @@ import { createDecisionStore } from '../../decision/service/decisionService'
 import { createRuns } from '../../execution/service/executionService'
 import { createExecutionRepository } from '../../execution/repository/executionRepository'
 import { createRun } from '../../execution/domain/run'
+vi.mock('node:timers/promises', async importOriginal=>{
+  const timers = await importOriginal<typeof import('node:timers/promises')>()
+  return {...timers,setTimeout:vi.fn(timers.setTimeout)}
+})
 vi.mock('../../../infrastructure/llm/coding', () => ({ runCoding: vi.fn() }))
 vi.mock('../../../infrastructure/git/worktrees', () => ({
   git: vi.fn(async () => 'old'), isRepository: async () => true,
@@ -162,20 +167,54 @@ it.each(['edit','plan'] as const)('manually restores one approved %s without rep
     await expect(coding.resume(session,id)).rejects.toThrow()
   }))
 
-it.each([true,false])('bounds confirmed launch retries and waits for connectivity (recover=%s)', recover =>
-  fixture(false, async ({coding,decisions,record,online})=>{
-    online.mockReturnValueOnce(false).mockReturnValueOnce(false)
-    const failure = Object.assign(new Error('temporary'),{code:'SPAWN_NOT_STARTED'})
-    const launch = vi.mocked(runCoding).mockReset().mockRejectedValueOnce(failure).mockRejectedValueOnce(failure)
-    if (recover) launch.mockResolvedValueOnce(undefined)
-    else launch.mockRejectedValueOnce(failure)
-    const job = coding.request('p','root')
+it.each([true,false])('bounds pre-launch retries while an independent edit completes offline (recover=%s)', recover =>
+  fixture(false, async ({coding,decisions,record,online,runs})=>{
+    let connected = false
+    online.mockImplementation(()=>connected)
+    const attempts: string[] = []
+    vi.mocked(runCoding).mockReset().mockImplementation(async (_model,_cwd,prompt)=>{
+      attempts.push(prompt)
+      if (prompt===a.prompt && (!recover || attempts.filter(p=>p===a.prompt).length<3))
+        throw Object.assign(new Error('temporary'),{code:'SPAWN_NOT_STARTED'})
+    })
+    const job = coding.plan('p','root')
+    const result = recover ? job : expect(job).rejects.toThrow('CLI 편집 실패')
     await vi.waitFor(()=>expect(decisions.list('s')).toHaveLength(1))
     decisions.respond('s',decisions.list('s')[0].id,'approve')
-    if (recover) await job
-    else await expect(job).rejects.toThrow('CLI 편집 실패')
-    expect(launch).toHaveBeenCalledTimes(3)
-    expect(record).toHaveBeenCalledTimes(recover?1:0)
-    if (recover) expect(record.mock.calls[0][0].attribution).toEqual({requestId:'root',kind:'retry',success:true})
+    const edits = ()=>decisions.list('s').filter(row=>row.kind==='execution')
+    await vi.waitFor(()=>expect(edits()).toHaveLength(2))
+    // Advance local backoff instantly and park the connectivity check until the sibling finishes.
+    const clock = vi.spyOn(Date,'now').mockReturnValue(Date.now())
+    let waitingForNetwork = false
+    let release!: () => void
+    const offline = new Promise<void>(resolve=>{ release = resolve })
+    const wait = vi.mocked(delay).mockImplementation(async (ms=0)=>{
+      if (online.mock.calls.length && !connected) {
+        waitingForNetwork = true
+        await offline
+      }
+      clock.mockReturnValue(Date.now()+ms)
+    })
+    try {
+      for (const row of edits()) decisions.respond('s',row.id,'approve')
+      await vi.waitFor(()=>{
+        expect(waitingForNetwork).toBe(true)
+        expect(runs.list().some(row=>row.id!=='root' && row.status==='completed')).toBe(true)
+      })
+      expect([...attempts].sort()).toEqual([a.prompt,b.prompt])
+      connected = true
+      release()
+      await result
+    } finally {
+      release()
+      wait.mockReset()
+      clock.mockRestore()
+    }
+    expect(attempts.sort()).toEqual([a.prompt,a.prompt,a.prompt,b.prompt])
+    expect(runs.list().filter(row=>row.id!=='root').map(row=>row.status).sort())
+      .toEqual(['completed',recover?'completed':'failed'])
+    expect(record).toHaveBeenCalledTimes(recover?3:2)
+    expect(record.mock.calls.filter(([row])=>row.attribution.kind==='retry').map(([row])=>row.attribution))
+      .toEqual(recover?[{requestId:'root',kind:'retry',success:true}]:[])
     expect(decisions.list('s').filter(row=>row.reason==='재시도 한도 도달')).toHaveLength(recover?0:1)
   }))
