@@ -115,8 +115,9 @@ export function createDecisionStore(db: DatabaseSync, models: () => RegisteredMo
   function fingerprint(sessionId: string, request: DecisionRequest, currentModelId: string, input: AiRequestBinding) {
     return createHash('sha256').update(JSON.stringify([
       sessionId, input.ownerKey, input.project, currentModelId, input.modelId, input.provider, input.mode, input.prompt,
-      request.kind, request.action, request.reason, request.requiredDifficulty,
-      request.recommendations?.map(candidate => [candidate.modelId, candidate.capability, candidate.cost])
+      request.kind, request.action, request.reason,
+      // Preserve the two empty slots in existing execution approval fingerprints.
+      null, null
     ])).digest('hex')
   }
 

@@ -14,8 +14,7 @@ const models = [
   { id: 'b', provider: 'anthropic' },
   { id: 'c', provider: 'gemini' }
 ] as const
-const recommendations = ['gone', 'a', 'b', 'c'].map(modelId => ({ modelId, capability: 3, cost: 1 }))
-const change = { kind: 'model', requiredDifficulty: 2, recommendations } as const
+const change = { kind: 'model' } as const
 function setup(policy: ProjectPolicy = {}) {
   const db = new DatabaseSync(':memory:')
   onTestFinished(() => db.close())
@@ -65,51 +64,42 @@ it('checks presets against the selected provider and never assumes delegated app
   expect(evaluate('acceptEdits', 'b', 'command')).toBe('waiting')
 })
 
-it('requires project-specific registered candidates and complete recommendation evidence', () => {
+it('requires the configured model to be registered and explicitly allowed for this project', () => {
   const service = createDecisionService(project => ({
     selfDrive: true, allowedModelIds: project === 'A' ? ['gone', 'c', 'b'] : []
   }))
-  expect(service.evaluate('B', change, 'a', models).decision).toBe('configure')
-  expect(service.evaluate('A', change, 'a', models.slice(0, 1)).decision).toBe('configure')
-  expect(service.evaluate('A', change, 'a', models).modelId).toBe('b')
-  for (const entries of [[], recommendations.slice(0, 2), [{ ...recommendations[2], cost: undefined }]])
-    expect(service.evaluate('A', { ...change, recommendations: entries }, 'a', models).decision).toBe('configure')
+  expect(service.evaluate('B', change, 'b', models).decision).toBe('configure')
+  for (const id of ['gone', 'a', '', ' ', ' b '])
+    expect(service.evaluate('A', change, id, models)).toEqual({ decision: 'configure', permission: 'allowed' })
+  expect(service.evaluate('A', change, 'b', models).modelId).toBe('b')
+  expect(service.evaluate('A', change, 'c', models).modelId).toBe('c')
   expect(service.evaluate('A', { kind: 'decision' }, 'a', models).decision).toBe('waiting')
   expect(service.evaluate('A', { kind: 'decision', reason: 'agreed scope' }, 'a', models).decision).toBe('ready')
 })
 
 it('blocks unapproved automatic runs and never grants cross-provider history', async () => {
   const { queue, run, repo } = setup({ selfDrive: true, allowedModelIds: ['b'] })
-  expect(queue.startAi('a', 'hold', 'home', { ...change, action: 'tool' }))
+  expect(queue.startAi('b', 'hold', 'home', { ...change, action: 'tool' }))
     .toEqual({ decision: 'ready', permission: 'waiting', modelId: 'b' })
   await Promise.resolve()
   expect(run).not.toHaveBeenCalled()
   queue.start('a', 'private')
   await vi.waitFor(() => expect(queue.list()[0].status).toBe('completed'))
-  const result = queue.startAi('a', 'next', 'home', change)
+  const result = queue.startAi('b', 'next', 'home', change)
   await vi.waitFor(() => expect(queue.list().find(item => item.id === result.runId)?.status).toBe('completed'))
   expect(run).toHaveBeenLastCalledWith('b', 'next', expect.any(AbortSignal), 'default')
   expect(repo.allowsHistory('home', 'anthropic')).toBe(false)
 })
 
-it('selects the cheapest capable allowed model without pricing unknowns at zero', () => {
-  const service = createDecisionService(() => ({ selfDrive: true, allowedModelIds: ['b', 'c'] }))
-  const choose = (capability?: number, cost?: number) => service.evaluate('A', {
-    ...change, recommendations: [
-      { modelId: 'a', capability: 4, cost: 0 },
-      { modelId: 'b', capability: 2, cost: 4 },
-      { modelId: 'c', capability, cost }
-    ]
-  }, 'a', models).modelId
-  expect(choose(2, 1)).toBe('c')
-  expect(choose(1, 0)).toBe('b')
-  expect(choose(undefined, 0)).toBe('b')
-  expect(choose(3)).toBe('b')
-  expect(choose(3, NaN)).toBe('b')
-  expect(choose(3, -1)).toBe('b')
-  expect(choose(3, 0)).toBe('c')
+it('never starts a replacement even with full access', async () => {
+  for (const allowedModelIds of [undefined, [], ['b']]) {
+    const { queue, run } = setup({ selfDrive: true, allowedModelIds, preset: 'fullAccess' })
+    expect(queue.startAi('a', 'blocked', 'home', { ...change, action: 'edit' }).decision).toBe('configure')
+    await Promise.resolve()
+    expect(queue.list()).toEqual([])
+    expect(run).not.toHaveBeenCalled()
+  }
 })
-
 
 function decisionFixture() {
   const database = new DatabaseSync(':memory:')
@@ -153,20 +143,14 @@ it('persists only supported project presets and reports automatic model rational
   const policy = store.saveSettings('A', { selfDrive: true, presets, allowedModelIds: ['a', 'b', 'c'] })
   expect(reopen().settings('A')).toEqual(policy)
   expect(store.settings('B')).toEqual(defaults)
-  const proposal = {
-    kind: 'model', requiredDifficulty: 4, recommendations: [
-      { modelId: 'a', capability: 5, cost: 10 },
-      { modelId: 'c', capability: 3, cost: 1 },
-      { modelId: 'b', capability: 4, cost: 2 }
-    ]
-  } as const
-  expect(store.receive('s', 'insufficient', '모델', { ...proposal, requiredDifficulty: 6 }, 'a'))
+  expect(store.receive('s', 'deleted', '모델', change, 'gone'))
     .toMatchObject([{ kind: 'configure', status: 'waiting' }])
   changed.mockClear()
-  const rows = store.receive('s', 'auto', '모델', { ...proposal, action: 'edit' }, 'a')
+  const rows = store.receive('s', 'auto', '모델', { ...change, action: 'edit' }, 'b')
   expect(changed).toHaveBeenCalledExactlyOnceWith('s')
   expect(rows.map(row => row.status)).toEqual(['automatic', 'automatic'])
-  expect(rows[0]).toMatchObject({ modelId: 'b', reason: expect.stringMatching(/요구 난이도 4.*모델 능력 4.*최저 비용 2/) })
+  expect(rows[0]).toMatchObject({ modelId: 'b', reason: expect.stringMatching(/요청 시점 설정 모델 b.*허용 목록/) })
+  expect(reopen().explain('s', 'auto').reason).toBe(rows[0].reason)
   expect(() => store.respond('s', 'auto', 'approve')).toThrow()
   expect(store.evaluate('A', { kind: 'execution', action: 'edit' }, 'a', models).permission).toBe('waiting')
   expect(store.receive('s', 'd', '선택', { kind: 'decision', reason: '근거' }, 'b')[0])

@@ -14,17 +14,12 @@ export function decisionRecords(sessionId: string, id: string, title: string,
   const base = { sessionId, id, title, createdAt: Date.now(),
     ...(result.modelId ? { modelId: result.modelId } : {}) }
   if (result.decision === 'configure')
-    return [{ ...base, kind: 'configure', status: 'waiting', reason: request.reason?.trim() || '프로젝트의 허용 모델 설정을 확인하세요.' }]
+    return [{ ...base, kind: 'configure', status: 'waiting', reason:
+      [request.reason?.trim(), '설정 모델과 프로젝트 허용 목록을 확인하세요.'].filter(Boolean).join(' · ') }]
 
   if (request.kind !== 'execution') {
-    const selected = request.recommendations?.filter(item =>
-      item.modelId === result.modelId && Number.isFinite(item.capability)
-      && (item.capability ?? -1) >= (request.requiredDifficulty ?? Infinity)
-      && Number.isFinite(item.cost) && (item.cost ?? -1) >= 0)
-      .sort((a, b) => Number(a.cost) - Number(b.cost))[0]
-    const reason = request.kind === 'model' && selected
-      ? [request.reason, selected.modelId, '요구 난이도 ' + request.requiredDifficulty,
-        '모델 능력 ' + selected.capability, '적격 모델 중 최저 비용 ' + selected.cost].filter(Boolean).join(' · ')
+    const reason = request.kind === 'model' && result.modelId
+      ? [request.reason?.trim(), '요청 시점 설정 모델 ' + result.modelId, '프로젝트 허용 목록 확인'].filter(Boolean).join(' · ')
       : request.reason?.trim() || title
     records.push({ ...base, kind: request.kind, reason,
       status: result.decision === 'ready' ? 'automatic' : 'waiting' })
