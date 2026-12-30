@@ -1,3 +1,4 @@
+import { EventEmitter, getEventListeners } from 'node:events'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -92,4 +93,33 @@ it('rejects a link added during approval without starting a command', async () =
   })
   await expect(run('/bin/cat', ['late'])).rejects.toThrow('링크')
   expect(processes.spawn).not.toHaveBeenCalled()
+})
+
+it.each(['EMFILE', 'ENFILE'])('cleans up %s before any output pipes exist', async code => {
+  for (const cancel of [false, true]) {
+    const request = new AbortController()
+    const child = Object.assign(new EventEmitter(), { kill: vi.fn() })
+    vi.mocked(processes.spawn).mockImplementationOnce(() => {
+      process.nextTick(() => {
+        if (cancel) request.abort()
+        child.emit('error', Object.assign(new Error(cwd), { code, spawnargs: ['synthetic-secret'] }))
+        child.emit('close', -1)
+      })
+      return child as unknown as processes.ChildProcess
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const result = runVerification({ root, cwd, storageRoot: dir, base: 'a'.repeat(40),
+        file: '/bin/echo', args: ['synthetic-secret'] }, approve, request.signal)
+      await expect(result).rejects.toMatchObject({ message: cancel ? '검증 취소' : '검증 실행 실패' })
+      await expect(result).rejects.not.toHaveProperty('spawnargs')
+      expect(vi.getTimerCount()).toBe(0)
+      expect(getEventListeners(request.signal, 'abort')).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  }
+  await run('/bin/cat', ['sample'])
+  expect(approve).toHaveBeenCalledTimes(3)
+  expect(processes.spawn).toHaveBeenCalledTimes(3)
 })

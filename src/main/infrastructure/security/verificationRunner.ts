@@ -77,13 +77,6 @@ export async function runVerification(input: VerificationCommand, approve: Appro
     signal.addEventListener('abort', cancel, { once: true })
     if (signal.aborted) cancel()
     child.once('error', () => stop('검증 실행 실패'))
-    for (const stream of [child.stdout, child.stderr]) {
-      stream.on('error', () => stop('검증 출력 오류'))
-      stream.on('data', (chunk: Buffer) => {
-        bytes += chunk.length
-        if (bytes > 65536) stop('검증 출력 한도 초과')
-      })
-    }
     child.once('close', code => {
       clearTimeout(timer)
       signal.removeEventListener('abort', cancel)
@@ -91,5 +84,14 @@ export async function runVerification(input: VerificationCommand, approve: Appro
       else if (code !== 0) reject(new Error('격리 검증 실패'))
       else resolve()
     })
+    // EMFILE and ENFILE emit error then close without creating the pipes.
+    for (const stream of [child.stdout, child.stderr]) {
+      if (!stream) continue
+      stream.on('error', () => stop('검증 출력 오류'))
+      stream.on('data', (chunk: Buffer) => {
+        bytes += chunk.length
+        if (bytes > 65536) stop('검증 출력 한도 초과')
+      })
+    }
   })
 }
