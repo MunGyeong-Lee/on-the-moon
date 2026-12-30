@@ -69,10 +69,20 @@ export function createMetricsRepository(db: DatabaseSync) {
     period({project, from, to}: DashboardPeriod) {
       return period.all(project, from, to) as CallDetail[]
     },
-    insert(usage: Usage) {
-      return insert.run(usage.callId, usage.project, usage.runId, usage.modelId, usage.provider,
-        usage.createdAt, usage.tokens, usage.mode, usage.estimatedCostUsd ?? null,
-        usage.subscriptionUnits ?? null).changes === 1
+    insert(usage: Usage, detail?: Pick<CallDetail,'kind'|'outcome'|'responseMs'> & {requestId:string}) {
+      db.exec('SAVEPOINT usage_detail')
+      try {
+        const added = insert.run(usage.callId, usage.project, usage.runId, usage.modelId, usage.provider,
+          usage.createdAt, usage.tokens, usage.mode, usage.estimatedCostUsd ?? null,
+          usage.subscriptionUnits ?? null).changes === 1
+        if (added && detail && attach.run(detail.requestId, detail.kind, detail.responseMs, detail.outcome,
+          usage.callId, usage.project).changes !== 1) throw new Error('호출 귀속 실패')
+        db.exec('RELEASE usage_detail')
+        return added
+      } catch (error) {
+        db.exec('ROLLBACK TO usage_detail; RELEASE usage_detail')
+        throw error
+      }
     },
     list(): Usage[] {
       return read.all() as Usage[]

@@ -79,14 +79,19 @@ export function createMetrics(repository: ReturnType<typeof createMetricsReposit
         if (pending.get(project)===controller) pending.delete(project)
       }
     },
-    record(usage: Usage) {
+    record(usage: Usage & { attribution?: {requestId:string; kind:NonNullable<CallDetail['kind']>; success:boolean} }) {
       const amount = usage.mode === 'api' ? usage.estimatedCostUsd : usage.subscriptionUnits
       if (!usage.callId.trim() || !Number.isSafeInteger(usage.createdAt) ||
           (usage.tokens !== null && (!Number.isSafeInteger(usage.tokens) || usage.tokens < 0)) ||
           (amount !== null && (!Number.isFinite(amount) || amount < 0))) {
         throw new Error('Invalid call usage')
       }
-      const inserted = repository.insert(usage)
+      const info = usage.attribution
+      const elapsed = Date.now() - usage.createdAt
+      const inserted = repository.insert(usage, info && {
+        requestId:info.requestId, kind:info.kind, responseMs:elapsed >= 0 ? elapsed : null,
+        outcome:info.success ? 'success' : 'failure'
+      })
       if (inserted) deliver(usage)
       return inserted
     },

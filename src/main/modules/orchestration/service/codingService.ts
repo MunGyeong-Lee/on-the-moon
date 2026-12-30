@@ -74,14 +74,22 @@ export function createCodingService(
         throw new Error('권한 설정이 변경되었습니다.')
       const { model, project, prompt } = input
       const signal = AbortSignal.any([input.interruption ?? shutdown, AbortSignal.timeout((model.timeoutSeconds ?? 120) * 1000)])
-      const createdAt = Date.now()
+      let createdAt = Date.now()
+      let retried = false
+      let success = false
+      let started = false
       async function attempt(number: number) {
+        retried = number > 0
+        started = true
+        createdAt = Date.now()
         try {
           await runCoding(model, cwd!, prompt, signal)
+          success = true
           return null
         } catch (error) {
           const code = error instanceof Error && 'code' in error ? error.code : undefined
           const safe = code === 'SPAWN_NOT_STARTED'
+          if (safe) started = false
           const failure: import('../../execution/domain/retry').CliFailure =
             code === 'AUTHENTICATION' ? 'authentication' : code === 'BUDGET' ? 'budget' : 'transient'
           return {
@@ -123,7 +131,8 @@ export function createCodingService(
         await send({kind:'error', text:'격리 편집 실패'})
         throw new Error('편집 실패')
       } finally {
-        metrics.record({ callId: task.id, project, runId, modelId: model.id, provider: model.provider,
+        if (started) metrics.record({ attribution:{requestId:input.rootId,kind:retried?'retry':'child',success},
+          callId: task.id, project, runId, modelId: model.id, provider: model.provider,
           createdAt, mode: 'cli', tokens: null, subscriptionUnits: null })
         budget.check(project, input.rootId, 'cli')
       }
@@ -226,13 +235,15 @@ export function createCodingService(
     const createdAt = Date.now()
     const instruction = planPrompt(prompt)
     let tokens: number | null = null
+    let success = false
     let raw: string
     try {
       const result = await generate(model.id, instruction, shutdown)
       tokens = result.tokens
       raw = result.text
+      success = true
     } finally {
-      metrics.record({ callId:id, project, runId:rootId, modelId:model.id, provider:model.provider,
+      metrics.record({ attribution:{requestId:rootId,kind:'child',success}, callId:id, project, runId:rootId, modelId:model.id, provider:model.provider,
         createdAt, mode:'cli', tokens, subscriptionUnits:null })
       budget.check(project, rootId, 'cli')
     }
