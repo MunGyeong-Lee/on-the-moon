@@ -17,8 +17,8 @@ export function createRetentionRepository(db: DatabaseSync) {
     }
   }
 
-  function blocker(project: string) {
-    if (!db.prepare('SELECT 1 FROM projects WHERE name=?').get(project))
+  function blocker(project: string, sessionId: string) {
+    if (!db.prepare('SELECT 1 FROM projects p JOIN sessions s ON s.project=p.name WHERE p.name=? AND s.id=?').get(project, sessionId))
       return '프로젝트가 없습니다.'
     if (db.prepare('SELECT 1 FROM pending_reviews WHERE project=?').get(project))
       return '격리 변경을 먼저 반영하거나 폐기하세요.'

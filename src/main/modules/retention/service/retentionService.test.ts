@@ -1,3 +1,4 @@
+import { registerRetentionController } from '../controller/retentionController'
 import { createBudget } from '../../budget/service/budgetService'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -97,7 +98,7 @@ it.each(['metrics', 'all'] as const)('reopens and deletes only A with scope %s',
   const period = { project: 'A', from: 0, to: 2 }
   const calls = metrics.period(period)
   expect(calls).toMatchObject([{ tokens: 42, responseMs: 12 }])
-  createRetention(db).remove({ project: 'A', scope })
+  createRetention(db).remove({ project: 'A', sessionId: 'A', scope })
   db.close()
   expect(initialize().period(period)).toEqual(scope === 'metrics' ? calls : [])
   const after = snapshot()
@@ -121,7 +122,7 @@ it.each([
 ])('preserves all records on guard or failure %s', sql => {
   db.exec(sql)
   const before = snapshot()
-  expect(() => createRetention(db).remove({ project: 'A', scope: 'all' })).toThrow(/^((?!secret-token).)*$/)
+  expect(() => createRetention(db).remove({ project: 'A', sessionId: 'A', scope: 'all' })).toThrow(/^((?!secret-token).)*$/)
   expect(db.isTransaction).toBe(false)
   expect(snapshot()).toEqual(before)
 })
@@ -130,9 +131,9 @@ it('rejects unsafe inputs', () => {
   const before = snapshot()
   const service = createRetention(db)
   for (const project of ['내 프로젝트', ' A', '', 'missing'])
-    expect(() => service.remove({ project, scope: 'all' })).toThrow()
+    expect(() => service.remove({ project, sessionId: 'A', scope: 'all' })).toThrow()
   // @ts-expect-error Untrusted caller supplied an unsupported scope.
-  expect(() => service.remove({ project: 'A', scope: 'other' })).toThrow()
+  expect(() => service.remove({ project: 'A', sessionId: 'A', scope: 'other' })).toThrow()
   expect(snapshot()).toEqual(before)
 })
 
@@ -164,10 +165,10 @@ it.each(['all', 'metrics'] as const)('cleans only owned budget references on %s 
   expect(retainedLimits).toHaveLength(6)
   const original = snapshot()
   db.exec("CREATE TRIGGER abortDelete BEFORE DELETE ON projects BEGIN SELECT RAISE(ABORT,'rollback'); END")
-  expect(() => createRetention(db).remove({ project: 'A', scope })).toThrow()
+  expect(() => createRetention(db).remove({ project: 'A', sessionId: 'A', scope })).toThrow()
   expect(snapshot()).toEqual(original)
   db.exec('DROP TRIGGER abortDelete')
-  createRetention(db).remove({ project: 'A', scope })
+  createRetention(db).remove({ project: 'A', sessionId: 'A', scope })
   db.close()
   const reopened = initialize()
   const restored = createBudget(db, reopened, () => {})
@@ -179,4 +180,33 @@ it.each(['all', 'metrics'] as const)('cleans only owned budget references on %s 
   expect(reopened.list().some(row => row.callId === 'callA')).toBe(scope === 'metrics')
   expect(db.prepare("SELECT value FROM budget_corrections WHERE callId='corrected'").get()?.value)
     .toBe(scope === 'metrics' ? 7 : undefined)
+})
+
+it.each([false, true])('rejects replay against a replacement project (reopen=%s)', reopen => {
+  function bind() {
+    let request!: (...args: unknown[]) => unknown
+    registerRetentionController((_, handler) => { request = handler as typeof request }, createRetention(db))
+    return request
+  }
+  const create = () => createSessions(createConversationRepository(db),
+    createProjects(createProjectRepository(db))).create('C')
+  const before = snapshot()
+  const original = { project: 'C', sessionId: create().id, scope: 'all' }
+  let request = bind()
+  request(original)
+  expect(snapshot()).toEqual(before)
+  const replacement = create()
+  expect(replacement.id).not.toBe(original.sessionId)
+  if (reopen) {
+    db.close()
+    initialize()
+    request = bind()
+  }
+  const intact = snapshot()
+  for (const stale of [original, { ...original, sessionId: 'B' }, { project: 'C', scope: 'all' }]) {
+    expect(() => request(stale)).toThrow()
+    expect(snapshot()).toEqual(intact)
+  }
+  request({ ...original, sessionId: replacement.id })
+  expect(snapshot()).toEqual(before)
 })
