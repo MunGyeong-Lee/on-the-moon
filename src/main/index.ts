@@ -1,7 +1,7 @@
 import { stopCliCalls } from './infrastructure/llm/cli'
 import { createCodingService } from './modules/orchestration/service/codingService'
 import { createReviewRepository } from './modules/orchestration/repository/reviewRepository'
-import { app, BrowserWindow, dialog, session } from 'electron'
+import { app, BrowserWindow, dialog, session, net } from 'electron'
 import { join } from 'node:path'
 import { createAppState, openStorage } from './infrastructure/database/storage'
 import { createHandle, registerStorage } from './common/ipc'
@@ -93,7 +93,7 @@ else {
     }, true, context)
     const shutdown = new AbortController()
     const edit = createCodingService(runs, projects, providers.list, budget, metrics, decisions, shutdown.signal, providers.run, undefined, undefined,
-      { settings:projects.getVerification, storageRoot:join(app.getPath('userData'), 'isolated-work') })
+      { settings:projects.getVerification, storageRoot:join(app.getPath('userData'), 'isolated-work') }, () => net.isOnline())
     const inspection = createInspection(runs,projects,providers,decisions,budget,metrics,shutdown.signal,reworks)
     runs.connectTasks(edit.dispatch)
     let drained = false

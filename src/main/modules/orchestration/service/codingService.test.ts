@@ -39,8 +39,9 @@ function setup(db:ReturnType<typeof openStorage>,dir:string,selfDrive:boolean) {
   const check = vi.fn()
   const generate = vi.fn(async()=>({text:valid,tokens:6}))
   const shutdown = new AbortController()
-  const coding = createCodingService(runs,{resolveWorkspace:()=>dir},list,{check},{record},decisions,shutdown.signal,generate)
-  return {coding,record,check,generate,shutdown,decisions,runs,repo,dir}
+  const online = vi.fn(()=>true)
+  const coding = createCodingService(runs,{resolveWorkspace:()=>dir},list,{check},{record},decisions,shutdown.signal,generate,undefined,undefined,undefined,online)
+  return {online,coding,record,check,generate,shutdown,decisions,runs,repo,dir}
 }
 
 async function fixture(selfDrive:boolean, test:(ctx:ReturnType<typeof setup>)=>Promise<void>) {
@@ -159,4 +160,21 @@ it.each(['edit','plan'] as const)('manually restores one approved %s without rep
     expect(generate).not.toHaveBeenCalled()
     expect(coding.resumable(session)).toEqual([])
     await expect(coding.resume(session,id)).rejects.toThrow()
+  }))
+
+it.each([true,false])('bounds confirmed launch retries and waits for connectivity (recover=%s)', recover =>
+  fixture(false, async ({coding,decisions,record,online})=>{
+    online.mockReturnValueOnce(false).mockReturnValueOnce(false)
+    const failure = Object.assign(new Error('temporary'),{code:'SPAWN_NOT_STARTED'})
+    const launch = vi.mocked(runCoding).mockReset().mockRejectedValueOnce(failure).mockRejectedValueOnce(failure)
+    if (recover) launch.mockResolvedValueOnce(undefined)
+    else launch.mockRejectedValueOnce(failure)
+    const job = coding.request('p','root')
+    await vi.waitFor(()=>expect(decisions.list('s')).toHaveLength(1))
+    decisions.respond('s',decisions.list('s')[0].id,'approve')
+    if (recover) await job
+    else await expect(job).rejects.toThrow('CLI 편집 실패')
+    expect(launch).toHaveBeenCalledTimes(3)
+    expect(record).toHaveBeenCalledTimes(1)
+    expect(decisions.list('s').filter(row=>row.reason==='재시도 한도 도달')).toHaveLength(recover?0:1)
   }))

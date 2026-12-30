@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import { runVerification } from '../../../infrastructure/security/verificationRunner'
 import { reviewEdit, type ReviewSetup } from './codingReview'
 import { runRetry } from '../../execution/service/retryService'
@@ -27,7 +28,8 @@ export function createCodingService(
   generate?: (modelId: string, prompt: string, signal: AbortSignal) => Promise<{ text: string; tokens: number | null }>,
   compare?: (project: string, registration: Registration) => Pick<DecisionRequest, 'requiredDifficulty' | 'recommendations'> | undefined,
   reviewSetup?: (runId:string) => ReviewSetup | undefined,
-  verification?: {settings: ReturnType<typeof createProjects>['getVerification']; storageRoot:string}
+  verification?: {settings: ReturnType<typeof createProjects>['getVerification']; storageRoot:string},
+  online: () => boolean = () => false
 ) {
   // Recovery is restricted to approvals left behind by an earlier process.
   const existing = new Set<string>()
@@ -73,26 +75,48 @@ export function createCodingService(
       const { model, project, prompt } = input
       const signal = AbortSignal.any([input.interruption ?? shutdown, AbortSignal.timeout((model.timeoutSeconds ?? 120) * 1000)])
       const createdAt = Date.now()
-      try {
-        await runCoding(model, cwd, prompt, signal)
-      } catch (error) {
-        // The adapter has no receipt proving the CLI never started. Never replay an edit.
-        const code = error instanceof Error && 'code' in error ? error.code : undefined
-        const failure = code === 'AUTHENTICATION' ? 'authentication' : code === 'BUDGET' ? 'budget' : 'transient'
-        if (!(input.interruption ?? shutdown).aborted) await runRetry({
-          sessionId, runId, modelId: model.id, decisions, signal: input.interruption ?? shutdown,
-          authorize: async () => false, withinBudget: () => false, isolated: () => false
-        }, {
-          save: () => {}, // reportStop persists the terminal decision.
-          attempt: async () => { throw new Error('편집 재실행 금지') }
-        }, {
-          failure, retryAt: 0,
-          checks: {
-            // No connectivity or result probe is available for this CLI.
-            online: () => false, waitOnline: async () => {}, waitUntil: async () => {},
-            lookup: async () => 'unknown'
+      async function attempt(number: number) {
+        try {
+          await runCoding(model, cwd!, prompt, signal)
+          return null
+        } catch (error) {
+          const code = error instanceof Error && 'code' in error ? error.code : undefined
+          const safe = code === 'SPAWN_NOT_STARTED'
+          const failure: import('../../execution/domain/retry').CliFailure =
+            code === 'AUTHENTICATION' ? 'authentication' : code === 'BUDGET' ? 'budget' : 'transient'
+          return {
+            failure, retryAt: safe ? Date.now() + 250 * (number + 1) : 0,
+            checks: {
+              online: () => safe && online(),
+              waitOnline: async () => {
+                for (let i = 0; safe && i < 10 && !online(); i++) await delay(200, undefined, { signal })
+              },
+              waitUntil: async (until:number) => { await delay(Math.max(0, until - Date.now()), undefined, { signal }) },
+              lookup: async () => safe ? 'not-started' as const : 'unknown' as const
+            }
           }
-        })
+        }
+      }
+      try {
+        const failed = await attempt(0)
+        if (failed && await runRetry({
+          sessionId, runId, modelId: model.id, decisions, signal: input.interruption ?? shutdown,
+          authorize: async () => {
+            try {
+              signal.throwIfAborted()
+              validate(input)
+              return decisions.settings(project).presets[model.provider] === input.preset &&
+                (!input.expectedBase || await head(input.directory) === input.expectedBase)
+            } catch { return false }
+          },
+          withinBudget: () => !budget.check(project,input.rootId,'cli'),
+          isolated: () => cwd !== input.directory && !signal.aborted
+        }, {
+          save: (_, decision) => {
+            if (decision.action === 'retry') validate(input)
+          }, attempt
+        }, failed) !== 'completed') throw new Error('편집 중단')
+      } catch {
         failures.set(task.id, model.provider === 'gemini'
           ? 'Gemini CLI 편집 실패 · 기존 로그인 파일을 확인하세요. 추가 설정 접근과 인증 갱신 쓰기는 차단됩니다.'
           : 'CLI 편집 실패 · 설치와 로그인 및 격리 권한을 확인하세요.')
