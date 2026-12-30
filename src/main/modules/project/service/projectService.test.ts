@@ -10,6 +10,26 @@ function projectRows(db: DatabaseSync) {
   return db.prepare('SELECT name, mainId, queueId FROM projects ORDER BY name').all()
 }
 
+it('rejects control characters without rewriting existing project names', () => {
+  const db = new DatabaseSync(':memory:')
+  try {
+    const repo = createProjectRepository(db)
+    repo.insertIfMissing('기존\t기록', 'legacy-main', 'legacy-queue')
+    const projects = createProjects(repo)
+    const normal = projects.ensure('  달  탐사  ')
+    expect(normal.name).toBe('달  탐사')
+    const before = projectRows(db)
+    for (let code = 0; code <= 31; code++) {
+      expect(() => projects.ensure('새' + String.fromCharCode(code) + '기록')).toThrow('프로젝트 이름')
+    }
+    expect(projects.ensure('달  탐사')).toEqual(normal)
+    expect(projects.find('기존\t기록').mainId).toBe('legacy-main')
+    expect(projectRows(db)).toEqual(before)
+  } finally {
+    db.close()
+  }
+})
+
 it('preserves both project pairs across repeated opens, restart and a failed lookup', () => {
   const directory = mkdtempSync(join(tmpdir(), 'moon-projects-'))
   const path = join(directory, 'projects.sqlite')
