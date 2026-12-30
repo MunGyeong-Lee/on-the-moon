@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createMessageService } from './messageService'
 import { DatabaseSync } from 'node:sqlite'
 import { afterAll, expect, it } from 'vitest'
@@ -22,7 +25,7 @@ it('keeps sessions distinct and rolls back invalid creation',()=>{
   expect(createSessions(createConversationRepository(db), projects).get(b.id)).toEqual(b)
   expect(()=>store.get('missing')).toThrow()
   expect(()=>store.create('')).toThrow()
-  expect(store.list()).toHaveLength(3)
+  expect(store.list()).toHaveLength(2)
 })
 
 it('rolls back a new project when session storage fails', () => {
@@ -53,4 +56,46 @@ it('keeps a single scoped original and rolls back interrupted writes', () => {
   expect(() => messages.get('b','one','A')).toThrow()
   messages.save({...complete, messageId:'b'})
   expect(db.prepare('SELECT count(*) AS n FROM messages').get()?.n).toBe(2)
+})
+
+it('starts empty, preserves legacy home and allows fresh IDs after deletion', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'moon-sessions-'))
+  const path = join(dir, 'sessions.sqlite')
+  const name = '내 프로젝트'
+  function open() {
+    const connection = new DatabaseSync(path)
+    const projects = createProjects(createProjectRepository(connection))
+    const repo = createConversationRepository(connection)
+    const sessions = createSessions(repo, projects)
+    return { connection, projects, repo, sessions, messages: createMessageService(connection) }
+  }
+  let state = open()
+  try {
+    expect(state.sessions.list()).toEqual([])
+    expect(state.connection.prepare('SELECT * FROM projects').all()).toEqual([])
+    const project = state.projects.ensure(name)
+    state.repo.insert('home', name)
+    const content = { prompt: 'previous', response: 'saved' }
+    state.messages.save({ messageId: 'old', sessionId: 'home', project: name, ...content })
+    state.connection.close()
+    state = open()
+    expect(state.sessions.get('home')).toEqual({ id: 'home', project: name })
+    expect(state.projects.find(name)).toEqual(project)
+    expect(state.messages.get('old', 'home', name)).toEqual(content)
+    expect(state.connection.prepare('SELECT total_changes() AS n').get()?.n).toBe(0)
+    state.connection.exec('DELETE FROM messages; DELETE FROM sessions; DELETE FROM projects')
+    state.connection.close()
+    state = open()
+    expect(state.sessions.list()).toEqual([])
+    expect(() => state.projects.find(name)).toThrow('프로젝트가 없습니다.')
+    const fresh = state.sessions.create(name)
+    expect(fresh.id).not.toBe('home')
+    expect(state.projects.find(name).mainId).not.toBe(project.mainId)
+    state.connection.close()
+    state = open()
+    expect(state.sessions.list()).toEqual([fresh])
+  } finally {
+    if (state.connection.isOpen) state.connection.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

@@ -22,7 +22,7 @@ type Workspace={
   sessionModels:Record<string,string>
 }
 const workspace=create<Workspace>()(persist(()=>({
-  sessions:[{id:'home',project:'내 프로젝트'}], current:'home', owners:{},sessionModels:{}
+  sessions:[] as Session[], current:'', owners:{},sessionModels:{}
 }),{name:'moon.workspace.v1'}))
 const api=window.moon
 const errorText=(e:unknown)=>e instanceof Error?e.message:'처리 중 오류가 발생했습니다.'
@@ -122,10 +122,10 @@ function App(){
   const [busy,setBusy]=useState(false)
   const composer=useRef<HTMLTextAreaElement>(null)
   const bottom=useRef<HTMLDivElement>(null)
-  const session=sessions.find(s=>s.id===current)!
-  const project=session.project
+  const session=sessions.find(s=>s.id===current)
+  const project=session?.project??''
   const projects=[...new Set(sessions.map(s=>s.project))]
-  const belongs=(r:Run)=>r.sessionId??owners[r.id]??'home'
+  const belongs=(r:Run)=>r.sessionId??owners[r.id]??'home' // Legacy runs without session IDs stay with the original home only.
   const runs=history.filter(r=>belongs(r)===current)
   const [resuming,setResuming]=useState<string|null>(null)
   async function resume(item:Run){
@@ -170,7 +170,7 @@ function App(){
   useEffect(()=>{
     let active=true
     setSelections([])
-    if(ready)api.listSelections(current,project).then(rows=>{
+    if(ready && current && project)api.listSelections(current,project).then(rows=>{
       if(active)setSelections(rows.filter(row=>row.sessionId===current && row.project===project))
     }).catch(e=>{if(active)setError(errorText(e))})
     return ()=>{active=false}
@@ -224,7 +224,7 @@ function App(){
       try{
         const [list,records,stored,appDefaults]=await Promise.all([api.listModels(),api.listRuns(),api.listSessions(),api.agentDefaults()])
         if(version!==request)return
-        workspace.setState(state=>({sessions:stored,current:stored.some(s=>s.id===state.current)?state.current:'home'}))
+        workspace.setState(state=>({sessions:stored,current:stored.some(s=>s.id===state.current)?state.current:stored.at(-1)?.id??''}))
         const choice=manualChoice.current
         if(choice && (choice.sessionId!==workspace.getState().current ||
           !list.some(item=>item.id===choice.model.id && item.provider===choice.model.provider &&
@@ -270,6 +270,28 @@ function App(){
       if(workspace.getState().current===current)pick(id)
     }catch(e){setError(errorText(e))}
     finally{setBusy(false)}
+  }
+  if(!ready)return <main style={{gridColumn:'1 / -1',margin:'auto'}}>{error||'기록을 불러오는 중…'}</main>
+  if(!session){
+    if(dashboard)return <Dashboard project="" runs={[]} close={()=>showDashboard(false)}/>
+    return <main style={{gridColumn:'1 / -1',alignItems:'center',justifyContent:'center',padding:32}}>
+      <section style={{width:'min(440px,100%)'}}>
+        <div className="row" style={{color:'var(--accent)'}}><MoonStar/>On The Moon</div>
+        <h1 style={{margin:'16px 0 8px'}}>프로젝트를 추가하세요</h1>
+        <p style={{color:'var(--sub)'}}>이름을 입력해 첫 대화를 시작하세요. 작업 폴더는 나중에 지정할 수 있습니다.</p>
+        <form className="row" style={{margin:'24px 0 12px'}} onSubmit={event=>{
+          event.preventDefault()
+          const name=String(new FormData(event.currentTarget).get('project')).trim()
+          if(!name){setError('프로젝트 이름을 입력하세요.');return}
+          if(!busy){setBusy(true);setError('');void add(name).finally(()=>setBusy(false))}
+        }}>
+          <input autoFocus required name="project" maxLength={60} placeholder="프로젝트 이름" aria-label="프로젝트 이름"/>
+          <button disabled={busy} className="primary" style={{flexShrink:0}}><Plus/>프로젝트 추가</button>
+        </form>
+        {error && <p role="alert">{error}</p>}
+        <button disabled={busy} onClick={()=>showDashboard(true)}><BarChart3/>보존 통계</button>
+      </section>
+    </main>
   }
   return <>
     <nav className="sidebar">

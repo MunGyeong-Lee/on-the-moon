@@ -19,16 +19,24 @@ export function registerMetricsController(handle: Handle, metrics: Pick<ReturnTy
     const period = args[0] as Partial<DashboardPeriod> | null
     if (args.length !== 1 || !period || typeof period !== 'object' || Array.isArray(period) ||
         Object.keys(period).some(key => !['project','from','to','archiveId'].includes(key)) ||
-        typeof period.project !== 'string' || !period.project.trim() || period.project !== period.project.trim() ||
+        typeof period.project !== 'string' || (!period.project.trim() && !(period.project==='' && typeof period.archiveId==='string')) || period.project !== period.project.trim() ||
         period.project.includes('\0') || typeof period.from !== 'number' || typeof period.to !== 'number' ||
         !Number.isSafeInteger(period.from) || !Number.isSafeInteger(period.to) || period.from > period.to)
       throw new Error('프로젝트와 조회 기간을 확인하세요.')
     const { project, from, to, archiveId } = period
     const archives = metrics.archives()
     if (archiveId !== undefined) {
-      if (typeof archiveId !== 'string' || !archives.some(row => row.id === archiveId))
+      // The landing page has no current project. A list request reads only archive metadata.
+      if (project==='' && archiveId==='') return {
+        period:{project,archiveId,from,to}, archives, trend:null, requests:[], unlinked:[],
+        totals:{calls:0,tokens:null,apiCostUsd:null,subscriptionUnits:null,averageResponseMs:null,
+          timedCalls:0,successPercent:null,resolvedCalls:0}
+      }
+      const archive = archives.find(row => row.id === archiveId)
+      if (!archive)
         throw new Error('보존 통계를 확인하세요.')
-      return { ...metrics.dashboard({ project, from, to, archiveId }), archives, trend:null }
+      return { ...metrics.dashboard({ project:archive.name, from, to, archiveId }),
+        period:{project,from,to,archiveId}, archives, trend:null }
     }
     const owner = metrics.identity(project)
     const query = { project, from, to }

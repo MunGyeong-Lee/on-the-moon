@@ -9,9 +9,6 @@ export function createConversationRepository(db: DatabaseSync) {
     begin: () => db.exec('BEGIN'),
     commit: () => db.exec('COMMIT'),
     rollback: () => db.exec('ROLLBACK'),
-    ensureHome(project: string) {
-      db.prepare("INSERT OR IGNORE INTO sessions VALUES('home',?)").run(project)
-    },
     insert(id: string, project: string) {
       db.prepare('INSERT INTO sessions VALUES(?,?)').run(id, project)
     },
