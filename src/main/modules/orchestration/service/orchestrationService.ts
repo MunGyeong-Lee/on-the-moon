@@ -172,7 +172,7 @@ export function createLocalTasks(storage?: ReviewStorage) {
 
   // Keep the pending tree through approval, provider accounting and any rework.
   // The inspection itself still needs read access and exclusive rework writes.
-  async function withInspection(project: string, runId: string, inspectRun: () => Promise<boolean>) {
+  async function withInspection<T>(project: string, runId: string, inspectRun: () => Promise<T>) {
     if (trees.get(runId)?.project !== project || busy.has(runId) || inspecting.has(runId))
       throw new Error('검수할 작업을 확인하세요.')
     inspecting.add(runId)

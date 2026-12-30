@@ -1,4 +1,4 @@
-import type { ChangeReview, InboxReport, ReviewAction } from '../../../../shared'
+import type { ChangeReview, InspectionResult, InboxReport, ReviewAction } from '../../../../shared'
 import type { Handle } from '../../../common/ipc'
 
 interface ReviewService {
@@ -23,7 +23,7 @@ export function registerOrchestrationController(handle: Handle, runs: ReviewServ
     request(project: string, rootId: string): Promise<void>
     pendingReports(project: string): InboxReport[]
     markProcessed(project: string, id: number): boolean
-  }, inspect: (project:string, runId:string, revision:string, expected:string) => Promise<boolean>) {
+  }, inspect: (project:string, runId:string, revision:string, expected:string) => Promise<InspectionResult>) {
   handle('orchestration:inspect', (project:unknown, id:unknown, revision:unknown, expected:unknown) =>
     inspect(token(project,'프로젝트'),token(id,'실행'),token(revision,'버전'),token(expected,'검수 설정')))
   handle('orchestration:resumable',(session:unknown)=>edit.resumable(token(session,'세션')))

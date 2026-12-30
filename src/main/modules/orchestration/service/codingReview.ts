@@ -1,3 +1,4 @@
+import type { InspectionResult } from '../../../../shared'
 import type { createReworks } from '../repository/reworkRepository'
 import { runCoding } from '../../../infrastructure/llm/coding'
 import { runVerification } from '../../../infrastructure/security/verificationRunner'
@@ -23,7 +24,7 @@ import type { DecisionStore } from '../../decision/service/decisionService'
 export function createInspection(runs: ReturnType<typeof createRuns>, projects: ReturnType<typeof createProjects>,
   providers: ReturnType<typeof createProviders>, decisions: DecisionStore, budget: ReturnType<typeof createBudget>,
   metrics: ReturnType<typeof createMetrics>, signal: AbortSignal, reworks: ReturnType<typeof createReworks>) {
-  const active = new Map<string, Promise<boolean>>()
+  const active = new Map<string, Promise<InspectionResult>>()
   async function inspect(project: string, runId: string, revision: string, expected: string) {
     const run = runs.list().find(row => row.id === runId && row.project === project)
     if (!run?.sessionId || !run.messageId || run.status !== 'completed') throw new Error('완료한 편집을 선택하세요.')
@@ -109,10 +110,10 @@ export function createInspection(runs: ReturnType<typeof createRuns>, projects: 
       await snapshot()
       if(verdict==='PASS'){
         if(owner) reworks.transition(runId,'inspecting','ready')
-        return true
+        return { revision, passed: true }
       }
       if(verdict!=='FAIL') throw new Error('검수 응답이 불명확해 재작업을 보류합니다.')
-      if(!owner || !editor) return false
+      if(!owner || !editor) return { revision, passed: false }
       const round=reworks.get(runId)!.attempts
       if(round>=2){
         decisions.receive(session,'rework-limit-'+runId,'재작업 한도 도달',

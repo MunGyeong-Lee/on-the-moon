@@ -68,7 +68,7 @@ try {
         if (input.startsWith('요청을 실행하거나 파일을 변경하지 말고')) return socket.end(JSON.stringify(proposal))
         const context = input.startsWith('한 번의 응답으로') ? JSON.parse(input.split('\n').at(-1)) : null
         await writeFile(base + '.stdin', context?.prompt ?? input)
-        if (input.startsWith('다음 자료만 읽고 검수하세요.')) return socket.end(inspectionReply)
+        if (input.startsWith('다음 자료만 읽고 검수하세요.')) return socket.end(typeof inspectionReply==='function' ? inspectionReply(input) : inspectionReply)
         if (context?.prompt.endsWith('세션 인증은 어떻게 동작해?')) return socket.end(JSON.stringify({kind:'answer',answer:'설명'}))
         if (context?.prompt.endsWith('로그인 화면을 세션 인증으로 구현해줘.')) return socket.end(JSON.stringify({kind:'create',answer:'구현 요청',prompt:'세션 인증 로그인'}))
         if (context?.prompt.endsWith('설계만 정하자. 구현은 나중에.')) return socket.end(JSON.stringify({kind:'design',answer:'설계 기록'}))
@@ -1736,6 +1736,40 @@ esac
   assert.match((await cliInput()),/한도 해제 후 단일 재개/)
   assert.equal(await cliCalls(),reviewCount+2)
   await preset('fullAccess')
+  const readChildReview=()=>budgetPage.evaluate(args=>window.moon.orchestration.review(...args),[projectName,child.id])
+  const beforeRework=await readChildReview()
+  const childDiff=budgetPage.locator('details > pre').filter({hasText:'한도 해제 후 단일 재개'})
+  assert.equal(await childDiff.textContent(),beforeRework.changes[0].diff)
+  await reviewButton('반영')
+  const applyConfirmation=budgetPage.getByRole('button',{name:'반영 확인',exact:true})
+  await applyConfirmation.waitFor()
+  const childEdits=editCalls
+  const reviewedVersions=[]
+  inspectionReply=input=>{
+    const changes=JSON.parse(input.split('\n').at(-1))
+    reviewedVersions.push(changes)
+    return changes[0].diff.includes('reworked')?'PASS':'FAIL'
+  }
+  await reviewButton('메인 검수 요청')
+  const revisedDiff=childDiff.filter({hasText:'reworked'})
+  await revisedDiff.waitFor({timeout:15000})
+  const afterRework=await readChildReview()
+  assert.notEqual(afterRework.revision,beforeRework.revision)
+  assert.deepEqual(reviewedVersions,[beforeRework.changes,afterRework.changes])
+  const checkReworked=async()=>{
+    await budgetPage.getByText(/변경 diff 검수 통과/).waitFor({timeout:8000})
+    assert.equal(await revisedDiff.textContent(),afterRework.changes[0].diff)
+    assert.equal(await applyConfirmation.count(),0)
+    await budgetPage.getByRole('button',{name:'반영',exact:true}).waitFor()
+    assert.equal(editCalls,childEdits+1)
+    assert.equal(await cliCalls(),reviewCount+4)
+  }
+  await checkReworked()
+  const displayedDiff=await revisedDiff.elementHandle()
+  await reviewButton('다시 조회')
+  await displayedDiff.waitForElementState('hidden')
+  await checkReworked()
+  const reworkedContent='한도 해제 후 단일 재개reworked\n'
   const inspectAgain=async id=>{
     const v=await budgetPage.evaluate(args=>window.moon.orchestration.review(...args),[projectName,id])
     return budgetPage.evaluate(args=>window.moon.orchestration.inspect(...args),[projectName,id,v.revision,JSON.stringify(storedScope)])
@@ -1754,7 +1788,7 @@ esac
   await verification(false)
   await assert.rejects(inspectAgain(extra.id),/재작업 상태/)
   assert.equal(editCalls,editsBeforeReview+2)
-  assert.equal(await cliCalls(),reviewCount+6)
+  assert.equal(await cliCalls(),reviewCount+8)
   const attributed = () => budgetPage.evaluate(project=>window.moon.dashboard({project,from:0,to:Date.now()+1}),projectName)
   const report = await attributed()
   const details = report.requests.find(item=>item.requestId===held).details
@@ -1785,7 +1819,7 @@ esac
   const reviewArgs = [projectName,child.id]
   const pendingReview = await reopened.evaluate(args=>window.moon.orchestration.review(...args),reviewArgs)
   assert.equal(pendingReview.changes.length,1)
-  assert.match(pendingReview.changes[0].diff,/한도 해제 후 단일 재개/)
+  assert.deepEqual(pendingReview.changes,afterRework.changes)
   assert.equal(existsSync(target),false)
   const applyEdit = () => reopened.evaluate(args=>window.moon.orchestration.finish(...args),[...reviewArgs,pendingReview.revision,'apply'])
   await assert.rejects(applyEdit(),/충돌/)
@@ -1793,7 +1827,7 @@ esac
   assert.equal(existsSync(target),false)
   await writeFile(baseFile,'before')
   await applyEdit()
-  assert.equal(await readFile(target,'utf8'),'한도 해제 후 단일 재개')
+  assert.equal(await readFile(target,'utf8'),reworkedContent)
   assert.equal(await readFile(join(changedFolder,'unrelated'),'utf8'),'keep')
   // Plan review and per-task permissions are independent.
   const beforePlan = editCalls
@@ -1879,7 +1913,7 @@ esac
     await reopened.evaluate(args=>window.moon.orchestration.finish(...args),[...args,review.revision,'discard'])
   }
   assert.deepEqual(seen.sort(),['one','two'])
-  assert.equal(await readFile(target,'utf8'),'한도 해제 후 단일 재개')
+  assert.equal(await readFile(target,'utf8'),reworkedContent)
   // A join gates on success only. Each CLI receives its own prompt and a fresh tree.
   const graphTask = (id,...dependsOn) => ({id,prompt:'planned-'+id,dependsOn})
   async function runGraph(tasks, expected, failed) {
@@ -1919,7 +1953,7 @@ esac
       assert.deepEqual(step.dependsOn,parents.map(parent=>parent.id))
       assert.ok(parents.every(parent=>parent.endedAt<=step.startedAt))
     }
-    assert.equal(await readFile(target,'utf8'),'한도 해제 후 단일 재개')
+    assert.equal(await readFile(target,'utf8'),reworkedContent)
   }
   await runGraph([graphTask('a'),graphTask('b','a'),graphTask('c','a'),graphTask('d','b','c')],
     ['a','b','c','d'],false)
