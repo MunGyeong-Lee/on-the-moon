@@ -120,6 +120,30 @@ esac
 } | /usr/bin/nc -n 127.0.0.1 ${server.address().port}
 `, { mode: 0o700 })
   {
+    const view=await open(join(dir,'probe-ui'))
+    await view.getByRole('button',{name:/모델 설정/}).first().click()
+    const dialog=view.getByRole('dialog')
+    for(const [provider,command] of [['openai','codex'],['anthropic','claude'],['gemini','gemini']]){
+      const file=join(dir,command)
+      const saved=await readFile(file)
+      try {
+        await dialog.getByText('모델 추가').click()
+        await dialog.getByLabel('공급자').selectOption(provider)
+        await dialog.getByLabel('모델 ID').fill('probe-'+command)
+        await dialog.getByText('저장 및 적용').click()
+        await dialog.getByText(/저장한 모델/).waitFor()
+        const probe=dialog.getByRole('button',{name:'기본 연결 점검'})
+        for(const code of [0,1]){
+          await writeFile(file,'#!/bin/sh\n[ "$*" = "--version" ] || exit 23\nexit '+code+'\n')
+          await probe.click()
+          const result=code?'실행하지 못했습니다':'실행했습니다'
+          await dialog.getByRole('status').filter({hasText:command+' CLI 버전 명령을 '+result}).waitFor()
+        }
+      } finally { await writeFile(file,saved) }
+    }
+    await app.close()
+  }
+  {
     const view = await open(join(dir,'dashboard-fixture'))
     const db = new DatabaseSync(join(dir,'dashboard-fixture','moon.sqlite'))
     try {
