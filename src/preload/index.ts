@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { BudgetAlert, Moon } from '../shared'
 
 const moon: Moon = {
+  trendAddress: project => ipcRenderer.invoke('metrics:address', project),
+  setTrendAddress: (project, address) => ipcRenderer.invoke('metrics:configure', project, address),
   dashboard: period => ipcRenderer.invoke('metrics:dashboard', period),
   context: {
     get: session => ipcRenderer.invoke('context:get', session),

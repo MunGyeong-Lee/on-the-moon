@@ -147,10 +147,65 @@ esac
       await dashboard.getByRole('tabpanel',{name,exact:true}).waitFor()
       await checkPeriod()
     }
-    await dashboard.getByText(/추이를 불러올 수 없습니다/).waitFor()
     for (const value of ['250 ms','50 %','100 토큰','1 USD']) {
       await dashboard.getByText(value,{exact:true}).waitFor()
     }
+    assert.equal(await dashboard.getByText(/추이를 불러올 수 없습니다/).count(),0)
+    await dashboard.locator('summary').filter({hasText:'SQLite만 사용'}).click()
+    const address = dashboard.getByLabel('VictoriaMetrics 주소')
+    const save = dashboard.getByRole('button',{name:'주소 확인'})
+    const stored = () => view.evaluate(()=>window.moon.trendAddress('내 프로젝트'))
+    assert.equal(await stored(),null)
+    const snapshot = await view.evaluate(()=>window.moon.dashboard({
+      project:'내 프로젝트',from:Date.UTC(2026,0,1),to:Date.UTC(2026,0,3)
+    }))
+    assert.equal(snapshot.trend,null)
+    // Replace trend reads before saving any address. Keep native confirmation IPC and SQLite.
+    await app.evaluate(({ipcMain,dialog},report)=>{
+      globalThis.confirmedTargets=[]
+      globalThis.responses=[0,1,0,1]
+      dialog.showMessageBox=async (_win,options)=>{
+        globalThis.confirmedTargets.push(options.detail)
+        return {response:globalThis.responses.shift(),checkboxChecked:false}
+      }
+      ipcMain.removeHandler('metrics:dashboard')
+      ipcMain.handle('metrics:dashboard',(_event,period)=>({...report,period,trend:globalThis.testTrend??null}))
+    },snapshot)
+    const first='http://127.0.0.1:18428'
+    const second='http://[::1]:18429'
+    for(const invalid of ['http://localhost:8428','http://127.0.0.1','http://[::1]:65536','https://127.0.0.1:80']){
+      await address.fill(invalid)
+      assert.ok(await save.isDisabled())
+    }
+    async function configure(target,expected){
+      await address.fill(target)
+      await save.click()
+      await dashboard.getByText(target===expected?'주소를 저장했습니다.':'주소 변경을 취소했습니다.',{exact:true}).waitFor()
+      assert.equal(await stored(),expected)
+      assert.equal(await address.inputValue(),expected??'')
+    }
+    await configure(first,null)
+    await configure(first,first)
+    await dashboard.getByText(/추이를 불러올 수 없습니다/).waitFor()
+    await dashboard.getByText('100 토큰',{exact:true}).waitFor()
+    await configure(second,first)
+    await configure(second,second)
+    const prompts=await app.evaluate(()=>globalThis.confirmedTargets)
+    assert.deepEqual(prompts.map(text=>text.split('\n')[0]),[first,first,second,second])
+    assert.ok(prompts.every(text=>text.includes('내 프로젝트')))
+    await app.evaluate(()=>{globalThis.testTrend=[
+      {hour:Date.UTC(2026,0,1),calls:1,tokens:0},
+      {hour:Date.UTC(2026,0,1,1),calls:2,tokens:null}
+    ]})
+    await dashboard.getByRole('button',{name:'새로고침'}).click()
+    await dashboard.getByText('2026-01-01 00:00 · 호출 1건 · 0 토큰').waitFor()
+    await dashboard.getByText('2026-01-01 01:00 · 호출 2건 · 미제공').waitFor()
+    await checkPeriod()
+    await dashboard.getByRole('button',{name:'연결 해제'}).click()
+    await dashboard.getByText('연결을 해제했습니다.').waitFor()
+    assert.equal(await stored(),null)
+    assert.equal(await dashboard.getByRole('region',{name:'시간별 추이'}).count(),0)
+    assert.equal(await dashboard.getByText(/추이를 불러올 수 없습니다/).count(),0)
     await dashboard.getByRole('button',{name:'작업 토큰 순위 보기'}).click()
     await checkPeriod()
     await dashboard.getByRole('button',{name:'1위 · request-A · 100 토큰'}).click()

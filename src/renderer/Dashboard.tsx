@@ -44,7 +44,6 @@ function Report({data,tab,rank,runs}:{data:DashboardResult;tab:Tab;rank:()=>void
     ['API 예상 비용',amount(totals.apiCostUsd,'USD'),'CLI 구독량 '+amount(totals.subscriptionUnits,'단위')]
   ]
   return <>
-    {data.trend===null && <p style={{color:'var(--sub)',marginBottom:16}}>추이를 불러올 수 없습니다. 저장된 원본 지표를 표시합니다.</p>}
     {tab==='개요' && <>
       <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(155px,1fr))',gap:12}}>
         {metrics.map(([title,value,info])=><section key={title} style={{background:'var(--panel)',padding:16,borderRadius:12}}>
@@ -82,6 +81,15 @@ function Report({data,tab,rank,runs}:{data:DashboardResult;tab:Tab;rank:()=>void
   </>
 }
 
+function HourlyTrend({trend}:{trend:DashboardResult['trend']}) {
+  if(trend===null)return <p role="status">추이를 불러올 수 없습니다. 저장된 원본 지표를 표시합니다.</p>
+  if(!trend.length)return <p>이 기간의 시간별 기록이 없습니다.</p>
+  return <section aria-label="시간별 추이" style={{maxHeight:200,overflow:'auto',marginBottom:16}}>
+    <h3>시간별 추이 (UTC)</h3>
+    {trend.map(row=><p key={row.hour}>{new Date(row.hour).toISOString().slice(0,16).replace('T',' ')} · 호출 {row.calls}건 · {amount(row.tokens,'토큰')}</p>)}
+  </section>
+}
+
 export function Dashboard({project,runs,close}:{project:string;runs:Run[];close:()=>void}) {
   const [start,setStart]=useState(()=>date(Date.now()-6*day))
   const [end,setEnd]=useState(()=>date(Date.now()))
@@ -89,6 +97,34 @@ export function Dashboard({project,runs,close}:{project:string;runs:Run[];close:
   const [data,setData]=useState<DashboardResult>()
   const [failed,setFailed]=useState(false)
   const [refresh,reload]=useState(0)
+  const [address,setAddress]=useState<string|null>()
+  const [draft,setDraft]=useState('')
+  const [saving,setSaving]=useState(false)
+  const [notice,setNotice]=useState('')
+  const port=/^http:\/\/(?:127\.0\.0\.1|\[::1\]):([1-9]\d{0,4})$/.exec(draft)?.[1]
+  const valid=!!port && Number(port)<=65535
+  useEffect(()=>{
+    let active=true
+    void window.moon.trendAddress(project).then(value=>{
+      if(active){setAddress(value);setDraft(value??'')}
+    }).catch(()=>{if(active)setNotice('주소를 불러오지 못했습니다. 대시보드를 다시 열어 주세요.')})
+    return ()=>{active=false}
+  },[project])
+  async function configure(next:string|null){
+    if(saving || address===undefined || (next!==null && !valid))return
+    setSaving(true)
+    setNotice('')
+    try{
+      const saved=await window.moon.setTrendAddress(project,next)
+      setDraft(saved??'')
+      if(saved===address){setNotice('주소 변경을 취소했습니다.');return}
+      setData(undefined)
+      setAddress(saved)
+      setNotice(saved?'주소를 저장했습니다.':'연결을 해제했습니다.')
+      reload(n=>n+1)
+    }catch{setNotice('주소를 저장하지 못했습니다. 기존 설정을 확인하세요.')}
+    finally{setSaving(false)}
+  }
   const from=Date.parse(start), to=Date.parse(end)+day
   useEffect(()=>{
     let active=true
@@ -107,6 +143,18 @@ export function Dashboard({project,runs,close}:{project:string;runs:Run[];close:
         <label>종료일 (UTC)<input type="date" value={end} onChange={e=>setEnd(e.target.value)}/></label>
         <button onClick={()=>reload(n=>n+1)}>새로고침</button>
       </div>
+      <details style={{marginTop:12}}>
+        <summary>VictoriaMetrics 설정 · {address===undefined?'조회 중':address??'SQLite만 사용'}</summary>
+        <p>직접 설치한 로컬 VictoriaMetrics의 주소를 입력하세요. 확인한 주소로 이 프로젝트의 지표만 전송합니다.</p>
+        <form className="row" onSubmit={e=>{e.preventDefault();if(draft!==address)void configure(draft)}}>
+          <input aria-label="VictoriaMetrics 주소" placeholder="http://127.0.0.1:포트" value={draft}
+            disabled={saving||address===undefined} onChange={e=>{setDraft(e.target.value);setNotice('')}}/>
+          <button className="primary" style={{flexShrink:0}} disabled={saving||!valid||address===undefined||draft===address}>주소 확인</button>
+          {address && <button type="button" style={{flexShrink:0}} disabled={saving} onClick={()=>void configure(null)}>연결 해제</button>}
+        </form>
+        {draft && !valid && <p>http://127.0.0.1 또는 http://[::1] 뒤에 콜론과 포트 번호(1~65535)를 입력하세요.</p>}
+      </details>
+      {notice && <p role="status">{notice}</p>}
       <div className="tabs" role="tablist" aria-label="대시보드 지표" style={{margin:'16px 0'}}>
         {tabs.map(name=><button role="tab" key={name} aria-selected={tab===name} aria-pressed={tab===name}
           style={{fontSize:14}} onClick={()=>setTab(name)}>{name}</button>)}
@@ -114,7 +162,8 @@ export function Dashboard({project,runs,close}:{project:string;runs:Run[];close:
       <section role="tabpanel" aria-label={tab}>
         {!(from<to)?<p role="alert">시작일과 종료일을 확인하세요.</p>:failed?<p role="alert">지표를 불러오지 못했습니다.</p>:
           data && data.period.from===from && data.period.to===to ?
-          <Report key={tab} data={data} runs={runs} tab={tab} rank={()=>setTab('순위')}/> : <p>불러오는 중…</p>}
+          <>{address && tab==='개요' && <HourlyTrend trend={data.trend}/>}
+          <Report key={tab} data={data} runs={runs} tab={tab} rank={()=>setTab('순위')}/></> : <p>불러오는 중…</p>}
       </section>
     </div>
   </main>
