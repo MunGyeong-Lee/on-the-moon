@@ -4,6 +4,9 @@ import { existsSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { execFileSync } from 'node:child_process'
 import { createWorktree } from '../src/main/infrastructure/git/worktrees.ts'
+import { createProjectRepository } from '../src/main/modules/project/repository/projectRepository.ts'
+import { createConversationRepository } from '../src/main/modules/conversation/repository/conversationRepository.ts'
+import { createMessageRepository } from '../src/main/modules/conversation/repository/messageRepository.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { _electron as electron } from 'playwright-core'
 import { appendFile, mkdir, mkdtemp, readFile, realpath, writeFile, rm } from 'node:fs/promises'
@@ -16,6 +19,20 @@ const dir = await realpath(await mkdtemp(join(tmpdir(), 'moon-smoke-')))
 const errors = []
 let app, server
 const sockets = new Set()
+// Seed only explicitly designated first launches. Reopens must use the existing DB unchanged.
+async function openLegacy(userData = dir, message) {
+  await mkdir(userData,{recursive:true})
+  const file=join(userData,'moon.sqlite')
+  assert.ok(!existsSync(file))
+  const db=new DatabaseSync(file)
+  try {
+    createProjectRepository(db).insertIfMissing('내 프로젝트',randomUUID(),randomUUID())
+    createConversationRepository(db).insert('home','내 프로젝트')
+    if(message)assert.ok(createMessageRepository(db).write(message))
+  } finally { db.close() }
+  return open(userData)
+}
+
 async function open(userData = dir) {
   app = await electron.launch({
     executablePath: process.env.MOON_EXECUTABLE || undefined,
@@ -121,7 +138,63 @@ esac
 } | /usr/bin/nc -n 127.0.0.1 ${server.address().port}
 `, { mode: 0o700 })
   {
-    const view=await open(join(dir,'probe-ui'))
+    const home=join(dir,'empty-start')
+    const file=join(home,'moon.sqlite')
+    const archiveId=randomUUID()
+    const name='내 프로젝트'
+    async function expectEmpty(view){
+      await view.getByLabel('프로젝트 이름',{exact:true}).waitFor()
+      assert.deepEqual(await view.evaluate(()=>window.moon.listSessions()),[])
+      const db=new DatabaseSync(file,{readOnly:true})
+      try { assert.deepEqual(db.prepare('SELECT name FROM projects').all(),[]) }
+      finally { db.close() }
+    }
+    let view=await open(home)
+    await expectEmpty(view)
+    const input=view.getByLabel('프로젝트 이름',{exact:true})
+    await input.fill(name)
+    await input.press('Enter')
+    await view.locator('main textarea').waitFor()
+    const sessions=await view.evaluate(()=>window.moon.listSessions())
+    assert.equal(sessions.length,1)
+    assert.equal(sessions[0].project,name)
+    assert.notEqual(sessions[0].id,'home')
+    await app.close()
+    view=await open(home)
+    await view.locator('main textarea').waitFor()
+    assert.deepEqual(await view.evaluate(()=>window.moon.listSessions()),sessions)
+    await app.close()
+
+    // Simulate persisted state after removing the final project with statistics retained.
+    const db=new DatabaseSync(file)
+    try {
+      db.prepare('DELETE FROM sessions WHERE id=?').run(sessions[0].id)
+      db.prepare('DELETE FROM projects WHERE name=?').run(name)
+      db.prepare('INSERT INTO call_usage VALUES (?,?,?,?,?,?,?,?,?,?)')
+        .run('old-call',name,'old-run','fixture','openai',Date.now(),731,'api',1,null)
+      db.prepare('INSERT INTO metric_archives(call_id,archive_id,legacy) VALUES(?,?,0)').run('old-call',archiveId)
+    } finally { db.close() }
+    view=await open(home)
+    await expectEmpty(view)
+    await view.getByRole('button',{name:'보존 통계',exact:true}).click()
+    const dashboard=view.getByRole('main',{name:'대시보드'})
+    await dashboard.getByLabel('통계 대상').selectOption(archiveId)
+    await dashboard.getByText('731 토큰',{exact:true}).waitFor()
+    assert.equal(await dashboard.getByLabel('VictoriaMetrics 주소').count(),0)
+    await dashboard.getByRole('button',{name:'대시보드 닫기'}).click()
+    await expectEmpty(view)
+    await app.close()
+  }
+  {
+    const home=join(dir,'probe-ui')
+    const message={messageId:randomUUID(),sessionId:'home',project:'내 프로젝트',prompt:'기존 질문',response:'기존 답변'}
+    const view=await openLegacy(home,message)
+    await view.locator('main textarea').waitFor()
+    assert.deepEqual(await view.evaluate(()=>window.moon.listSessions()),[{id:'home',project:'내 프로젝트'}])
+    const existing=new DatabaseSync(join(home,'moon.sqlite'),{readOnly:true})
+    try {
+      assert.deepEqual({...existing.prepare('SELECT * FROM messages WHERE messageId=?').get(message.messageId)},message)
+    } finally { existing.close() }
     await view.getByRole('button',{name:/모델 설정/}).first().click()
     const dialog=view.getByRole('dialog')
     for(const [provider,command] of [['openai','codex'],['anthropic','claude'],['gemini','gemini']]){
@@ -146,7 +219,7 @@ esac
   }
   {
     const home = join(dir,'dashboard-fixture')
-    let view = await open(home)
+    let view = await openLegacy(home)
     const ids = [randomUUID(),randomUUID(),randomUUID()]
     const db = new DatabaseSync(join(dir,'dashboard-fixture','moon.sqlite'))
     try {
@@ -308,7 +381,7 @@ esac
   }
   {
     const home = join(dir,'session-sharing')
-    const setup = await open(home)
+    const setup = await openLegacy(home)
     const sessions = await setup.evaluate(async () => [
       await window.moon.createSession('공유 검사'),
       await window.moon.createSession('공유 검사'),
@@ -369,7 +442,7 @@ esac
     await inspect('외부','응답 대기')
     await app.close()
   }
-  const page = await open()
+  const page = await openLegacy()
   const readLimit = view => view.evaluate(() => window.moon.orchestration.limit())
   assert.equal(await readLimit(page), 3)
   await page.evaluate(() => window.moon.orchestration.setLimit(2))
@@ -1410,7 +1483,7 @@ esac
   await app.close()
   {
     const restartDir = join(dir,'resume-restart')
-    const before = await open(restartDir)
+    const before = await openLegacy(restartDir)
     const modelId = await before.evaluate(async () => (await window.moon.saveModel({
       provider:'openai', mode:'cli', model:'resume-test', temperature:0.5, maxTokens:200
     })).id)
@@ -1483,7 +1556,7 @@ esac
     await app.close()
   }
   {
-    const view=await open(join(dir,'registration'))
+    const view=await openLegacy(join(dir,'registration'))
     const id=await view.evaluate(async()=> (await window.moon.saveModel({provider:'openai',mode:'cli',model:'intent',temperature:0.5,maxTokens:200})).id)
     await app.evaluate(({dialog},path)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[path]})},changedFolder)
     await view.evaluate(()=>window.moon.workspace.choose('내 프로젝트'))
@@ -1604,7 +1677,7 @@ esac
     await app.close()
   }
   const budgetDir = join(dir, 'budget-restart')
-  const setup = await open(budgetDir)
+  const setup = await openLegacy(budgetDir)
   const daily = { project: null, period: 'day', unit: 'usd', enabled: true, amount: 5, thresholds: [65, 100] }
   assert.deepEqual(await setup.evaluate(() => window.moon.budget.list()), [])
   await setup.evaluate(limit => window.moon.budget.save(limit), daily)

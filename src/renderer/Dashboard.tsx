@@ -107,6 +107,7 @@ export function Dashboard({project,runs,close}:{project:string;runs:Run[];close:
   const valid=!!port && Number(port)<=65535
   useEffect(()=>{
     let active=true
+    if(!project)return
     void window.moon.trendAddress(project).then(value=>{
       if(active){setAddress(value);setDraft(value??'')}
     }).catch(()=>{if(active)setNotice('주소를 불러오지 못했습니다. 대시보드를 다시 열어 주세요.')})
@@ -132,7 +133,7 @@ export function Dashboard({project,runs,close}:{project:string;runs:Run[];close:
     let active=true
     setFailed(false)
     setData(undefined)
-    if(from<to)void window.moon.dashboard({project,from,to,...(archiveId?{archiveId}:{})}).then(result=>{
+    if(from<to)void window.moon.dashboard({project,from,to,...((archiveId||!project)?{archiveId}:{})}).then(result=>{
       if(!active)return
       const period=result.period
       if(period.project!==project || period.from!==from || period.to!==to || (period.archiveId??'')!==archiveId){
@@ -145,8 +146,8 @@ export function Dashboard({project,runs,close}:{project:string;runs:Run[];close:
     return ()=>{active=false}
   },[project,from,to,refresh,archiveId])
   const archive = archives.find(item=>item.id===archiveId)
-  return <main aria-label="대시보드" style={{gridColumn:'2 / -1'}}>
-    <header><strong>{archive ? archive.name + ' · 보존 통계' : project} · 대시보드</strong><button aria-label="대시보드 닫기" onClick={close}><X/></button></header>
+  return <main aria-label="대시보드" style={{gridColumn:project?'2 / -1':'1 / -1'}}>
+    <header><strong>{archive ? archive.name + ' · 보존 통계' : project || '보존 통계'} · 대시보드</strong><button aria-label="대시보드 닫기" onClick={close}><X/></button></header>
     <div className="scroll" style={{padding:20}}>
       <div className="row" style={{flexWrap:'wrap'}}>
         {(archives.length>0 || archiveId) && <label>통계 대상
@@ -155,7 +156,7 @@ export function Dashboard({project,runs,close}:{project:string;runs:Run[];close:
             setTab('개요')
             setArchiveId(e.target.value)
           }}>
-            <option value="">현재 프로젝트 · {project}</option>
+            <option value="">{project?'현재 프로젝트 · '+project:'보존 통계를 선택하세요'}</option>
             <optgroup label="보존 통계">
               {archives.map(item=><option key={item.id} value={item.id}>
                 {item.name} · {item.legacy?'귀속 미확인':'보존'} · {item.id}
@@ -169,6 +170,7 @@ export function Dashboard({project,runs,close}:{project:string;runs:Run[];close:
         <label>종료일 (UTC)<input type="date" value={end} onChange={e=>setEnd(e.target.value)}/></label>
         <button onClick={()=>reload(n=>n+1)}>새로고침</button>
       </div>
+      {!project && !archiveId ? <p role="status">{!(from<to)?'시작일과 종료일을 확인하세요.':failed?'통계를 불러오지 못했습니다.':!data?'불러오는 중…':archives.length?'조회할 보존 통계를 선택하세요.':'보존된 통계가 없습니다.'}</p> : <>
       {archiveId ? <p>보존 통계는 저장된 호출 기록만 표시합니다. 시간별 추이와 의사결정은 현재 프로젝트에서 확인하세요.</p> :
       <details style={{marginTop:12}}>
         <summary>VictoriaMetrics 설정 · {address===undefined?'조회 중':address??'SQLite만 사용'}</summary>
@@ -192,6 +194,7 @@ export function Dashboard({project,runs,close}:{project:string;runs:Run[];close:
           <>{!archiveId && address && tab==='개요' && <HourlyTrend trend={data.trend}/>}
           <Report key={tab} data={data} runs={archiveId?[]:runs} tab={tab} rank={()=>setTab('순위')}/></> : <p>불러오는 중…</p>}
       </section>
+      </>}
     </div>
   </main>
 }
