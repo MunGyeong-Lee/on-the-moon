@@ -1,1 +1,1 @@
-export type DeletionRequest = { project: string; scope: 'all' | 'metrics' }
+export type DeletionRequest = { project: string; sessionId: string; scope: 'all' | 'metrics' }
