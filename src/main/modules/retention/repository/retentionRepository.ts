@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 
 const sessions = 'SELECT id FROM sessions WHERE project=?'
 const decisions = `SELECT id FROM decisions WHERE sessionId IN (${sessions})`
-const calls = 'SELECT call_id FROM call_usage WHERE project=?'
+const calls = 'SELECT call_id FROM call_usage WHERE project=? AND call_id NOT IN (SELECT call_id FROM metric_archives)'
 const runProject = "json_extract(snapshot,'$.project')"
 
 export function createRetentionRepository(db: DatabaseSync) {
@@ -56,10 +56,14 @@ export function createRetentionRepository(db: DatabaseSync) {
     for (const table of ['trend_receipts', 'call_details'])
       db.prepare(`DELETE FROM ${table} WHERE call_id IN (${calls})`).run(project)
     db.prepare(`DELETE FROM budget_corrections WHERE callId IN (${calls})`).run(project)
-    db.prepare('DELETE FROM call_usage WHERE project=?').run(project)
+    db.prepare(`DELETE FROM call_usage WHERE call_id IN (${calls})`).run(project)
   }
 
   function clearProject(project: string) {
+    // Full deletion has already removed live calls. Keep prior generations immutable.
+    db.prepare(`INSERT INTO metric_archives
+      SELECT call_id, mainId, 0 FROM projects JOIN call_usage ON name=project
+      WHERE name=? AND call_id NOT IN (SELECT call_id FROM metric_archives)`).run(project)
     for (const table of ['decision_ai_owners', 'decision_coding_owners', 'decision_continuations'])
       db.prepare(`DELETE FROM ${table} WHERE requestId IN (${decisions})`).run(project)
     db.prepare(`DELETE FROM decisions WHERE sessionId IN (${sessions})`).run(project)

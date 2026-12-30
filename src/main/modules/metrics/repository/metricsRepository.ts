@@ -1,3 +1,4 @@
+import { initializeArchives } from './archives'
 import type { CallDetail, DashboardPeriod } from '../dto/dashboard'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Usage } from '../dto/usage'
@@ -16,6 +17,7 @@ export function createMetricsRepository(db: DatabaseSync) {
     kind TEXT CHECK(kind IN ('original','child','review','retry','compression')),
     response_ms INTEGER CHECK(response_ms >= 0), outcome TEXT CHECK(outcome IN ('success','failure'))
   ) STRICT`)
+  initializeArchives(db)
   // Missing acknowledgements survive interruption between SQLite insert and delivery.
   db.exec(`CREATE TABLE IF NOT EXISTS trend_receipts (
     call_id TEXT PRIMARY KEY REFERENCES call_usage(call_id)
@@ -25,31 +27,43 @@ export function createMetricsRepository(db: DatabaseSync) {
   const missing = db.prepare(`SELECT u.call_id AS callId FROM call_usage u
     LEFT JOIN trend_receipts r ON r.call_id=u.call_id
     WHERE u.project=? AND u.created_at>=? AND u.created_at<? AND r.call_id IS NULL
+      AND u.call_id NOT IN (SELECT call_id FROM metric_archives)
     ORDER BY u.created_at,u.call_id`)
   const insert = db.prepare(`INSERT INTO call_usage
     (call_id, project, run_id, model_id, provider, created_at, tokens, mode, estimated_cost_usd, subscription_units)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(call_id) DO NOTHING`)
-  const read = db.prepare(`SELECT call_id AS callId, project, run_id AS runId, model_id AS modelId,
+  // A control character cannot occur in a valid project name. Archived calls
+  // count once in app totals but never match an active project or task budget.
+  const read = db.prepare(`SELECT call_id AS callId,
+    coalesce(char(1) || archive_id, project) AS project, run_id AS runId, model_id AS modelId,
     provider, created_at AS createdAt, tokens, mode, estimated_cost_usd AS estimatedCostUsd,
-    subscription_units AS subscriptionUnits FROM call_usage ORDER BY created_at, call_id`)
+    subscription_units AS subscriptionUnits FROM call_usage LEFT JOIN metric_archives USING(call_id) ORDER BY created_at, call_id`)
 
   const period = db.prepare(`SELECT u.call_id AS callId, u.project, u.run_id AS runId,
     u.model_id AS modelId, u.provider, u.created_at AS createdAt, u.tokens, u.mode,
     u.estimated_cost_usd AS estimatedCostUsd, u.subscription_units AS subscriptionUnits,
     d.request_id AS requestId, d.kind, d.response_ms AS responseMs, d.outcome
     FROM call_usage u LEFT JOIN call_details d ON d.call_id=u.call_id AND d.project=u.project
-    WHERE u.project=? AND u.created_at>=? AND u.created_at<? ORDER BY u.created_at,u.call_id`)
+    LEFT JOIN metric_archives a ON a.call_id=u.call_id
+    WHERE ((? IS NULL AND a.archive_id IS NULL AND u.project=?) OR a.archive_id=?)
+      AND u.created_at>=? AND u.created_at<? ORDER BY u.created_at,u.call_id`)
 
   const attach = db.prepare(`INSERT INTO call_details
     (call_id, project, request_id, kind, response_ms, outcome)
     SELECT call_id, project, ?, ?, ?, ? FROM call_usage WHERE call_id=? AND project=?
+      AND call_id NOT IN (SELECT call_id FROM metric_archives)
     ON CONFLICT(call_id) DO NOTHING`)
 
   db.exec('CREATE TABLE IF NOT EXISTS trend_targets(project TEXT PRIMARY KEY, address TEXT NOT NULL) STRICT')
+  const owner = db.prepare("SELECT 1 FROM pragma_table_info('projects') WHERE name='mainId'").get()
+    ? db.prepare('SELECT mainId FROM projects WHERE name=?') : undefined
   const readTarget = db.prepare('SELECT address FROM trend_targets WHERE project=?')
   const writeTarget = db.prepare('INSERT OR REPLACE INTO trend_targets VALUES (?,?)')
   const removeTarget = db.prepare('DELETE FROM trend_targets WHERE project=?')
   return {
+    identity(project: string) {
+      return owner?.get(project)?.mainId
+    },
     address(project: string): string | null {
       return (readTarget.get(project) as {address:string}|undefined)?.address ?? null
     },
@@ -66,8 +80,13 @@ export function createMetricsRepository(db: DatabaseSync) {
       return attach.run(detail.requestId, detail.kind, detail.responseMs, detail.outcome,
         detail.callId, detail.project).changes === 1
     },
-    period({project, from, to}: DashboardPeriod) {
-      return period.all(project, from, to) as CallDetail[]
+    archives() {
+      return db.prepare(`SELECT DISTINCT archive_id AS id, project AS name, legacy
+        FROM metric_archives JOIN call_usage USING(call_id) ORDER BY name,id`).all()
+        .map(row => ({id:String(row.id), name:String(row.name), legacy:row.legacy === 1}))
+    },
+    period({project, from, to, archiveId}: DashboardPeriod & {archiveId?:string}) {
+      return period.all(archiveId ?? null, project, archiveId ?? null, from, to) as CallDetail[]
     },
     insert(usage: Usage, detail?: Pick<CallDetail,'kind'|'outcome'|'responseMs'> & {requestId:string}) {
       db.exec('SAVEPOINT usage_detail')
