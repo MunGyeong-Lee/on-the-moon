@@ -101,6 +101,7 @@ export async function sequentialWrite<T>(directory: string, write: (path: string
 }
 
 export type ReviewStorage = {
+  reworks?: ReturnType<typeof import('../repository/reworkRepository').createReworks>
   repository: ReturnType<typeof createReviewRepository>
   directory: string
   workspace(project:string): string
@@ -185,5 +186,16 @@ export function createLocalTasks(storage?: ReviewStorage) {
       busy.delete(runId)
     }
   }
-  return { execute, review, finish }
+  async function rework(project:string,id:string,revision:string,
+    write:(tree:PendingReview,storageRoot:string)=>Promise<void>) {
+    const row=trees.get(id)
+    if (!storage || !row || row.project!==project || busy.has(id)) throw new Error('격리 작업을 확인하세요.')
+    busy.add(id)
+    try {
+      if ((await inspect(row)).revision!==revision) throw new Error('변경사항을 다시 확인하세요.')
+      await write(row,storage.directory)
+      return (await inspect(row)).revision
+    } finally { busy.delete(id) }
+  }
+  return { execute, review, finish, rework }
 }

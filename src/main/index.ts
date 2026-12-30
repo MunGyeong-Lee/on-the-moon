@@ -28,6 +28,7 @@ import { registerBudgetController } from './modules/budget/controller/budgetCont
 import { createMetrics } from './modules/metrics/service/metricsService'
 import { createMetricsRepository } from './modules/metrics/repository/metricsRepository'
 import { registerExecutionController } from './modules/execution/controller/executionController'
+import { createReworks } from './modules/orchestration/repository/reworkRepository'
 import { createInspection } from './modules/orchestration/service/codingReview'
 import { registerOrchestrationController } from './modules/orchestration/controller/orchestrationController'
 
@@ -83,15 +84,17 @@ else {
       if (!win.isDestroyed()) win.webContents.send('orchestration:report', id)
     })
     const context = createContextService(db)
+    const repository = createReviewRepository(db)
+    const reworks = createReworks(db)
     const runs = createRuns(createExecutionRepository(db), providers, changed, sessions, agents, decisions, metrics, budget, {
-      repository: createReviewRepository(db),
+      reworks, repository,
       directory: join(app.getPath('userData'), 'isolated-work'),
       workspace: project => projects.resolveWorkspace(project, '.')
     }, true, context)
     const shutdown = new AbortController()
     const edit = createCodingService(runs, projects, providers.list, budget, metrics, decisions, shutdown.signal, providers.run, undefined, undefined,
       { settings:projects.getVerification, storageRoot:join(app.getPath('userData'), 'isolated-work') })
-    const inspection = createInspection(runs,projects,providers,decisions,budget,metrics,shutdown.signal)
+    const inspection = createInspection(runs,projects,providers,decisions,budget,metrics,shutdown.signal,reworks)
     runs.connectTasks(edit.dispatch)
     let drained = false
     app.on('before-quit', event => {

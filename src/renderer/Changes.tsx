@@ -173,7 +173,7 @@ function MainReview({project,runId,revision}:{project:string;runId:string;revisi
   }
   return <fieldset disabled={busy}>
     <legend>메인 검수</legend>
-    <p>검증 명령을 꺼도 검수는 필요합니다. 이 프로젝트에 설정을 저장하고 검수를 요청하면 선택한 자료가 전송되며 비용이 발생할 수 있습니다.</p>
+    <p>검증 명령을 꺼도 검수는 필요합니다. 명시적으로 실패하면 같은 격리 폴더에서 최대 두 번 재작업하고 다시 검수합니다. 추가 호출 비용이 발생할 수 있습니다. 재작업 후에는 변경사항을 다시 조회하세요. 이 프로젝트에 설정을 저장하고 검수를 요청하면 선택한 자료가 전송되며 비용이 발생할 수 있습니다.</p>
     <label>검수 모델<select aria-label="검수 모델" value={modelId} onChange={e=>{setModelId(e.target.value);setStatus('메인 검수 보류')}}>
       <option value="">선택</option>
       {models.map(m=><option key={m.id} value={m.id}>{m.provider} · {m.model}</option>)}

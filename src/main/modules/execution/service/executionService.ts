@@ -20,7 +20,7 @@ import type { createExecutionRepository } from '../repository/executionRepositor
 import { completeStep, createRun, logSelectionChanges, startStep, stop as stopRun } from '../domain/run'
 
 type Providers = {
-  list(): { id: string; provider: Provider; mode?: 'api' | 'cli' }[]
+  list(): { id: string; provider: Provider; model?: string; mode?: 'api' | 'cli' }[]
   run(id: string, prompt: string, signal: AbortSignal, effort?: Effort): Promise<{ text: string; tokens: number | null; usage?: Measurement }>
 }
 
@@ -578,6 +578,7 @@ export function createRuns(
             checkWorkspace()
             await localTasks.execute(assignment.project, run.id, directory, async (cwd, base) => {
               checkWorkspace()
+              if (base && model.model) reviews?.reworks?.remember(run.id, assignment.task.prompt, model.model)
               await ports.execute({ ...child, cwd, base }, send)
             })
           } else await ports.execute(child, send)
@@ -604,5 +605,5 @@ export function createRuns(
       updateTask(project,task,action==='apply'?'completed':'held',action==='discard'?'변경을 폐기했습니다.':undefined)
   }
 
-  return { allowsHistory: repo.allowsHistory, connectTasks, updateTask, registrations, inspectResume, resume, coordinate, limit, setLimit, finishReview, reviewChanges: localTasks.review, list, resumeBudget, recordSelection, listSelections, start, startAi, resumeAi, cancel, close, ensureIdle }
+  return { allowsHistory: repo.allowsHistory, connectTasks, updateTask, registrations, inspectResume, resume, coordinate, limit, setLimit, finishReview, rework: localTasks.rework, reviewChanges: localTasks.review, list, resumeBudget, recordSelection, listSelections, start, startAi, resumeAi, cancel, close, ensureIdle }
 }
