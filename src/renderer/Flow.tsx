@@ -27,7 +27,7 @@ const icons=[GitFork,MessageCircleQuestion,Bot,ListOrdered,Files]
 export function Flow({runs,run,pick,models,hasOriginal,...context}:DecisionContext & {runs:Run[],hasOriginal:(item:Run)=>boolean,run?:Run,pick:(id:string)=>void,models:Model[]}) {
   const [tab,setTab]=useState(0)
   const focusSelection=useRef(false)
-  const decisions=useDecisions(context.sessionId)
+  const decisions=useDecisions(context.sessionId,context.project)
   const unknown=runs.filter(item=>item.status==='queued' && item.steps.some(step=>step.logs.at(-1)==='사용량 미상 · 사용자 확인 필요'))
   const registered=new Map<string,NonNullable<Run['registration']>>()
   for(const row of runs) if(row.status==='completed' && row.registration)registered.set(row.registration.id,row.registration)

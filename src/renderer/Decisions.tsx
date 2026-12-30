@@ -18,7 +18,7 @@ const kinds = {execution:'실행 승인',decision:'AI 결정',model:'모델 변�
 const states = {waiting:'응답 대기',automatic:'자동 결정',approved:'승인됨',rejected:'거절됨',cancelled:'종료로 취소됨'}
 const api=window.moon.decisions
 
-export function useDecisions(sessionId:string){
+export function useDecisions(sessionId:string,project:string){
   const [records,setRecords]=useState<DecisionRecord[]>([])
   const [error,setError]=useState('')
   const [loaded,setLoaded]=useState(false)
@@ -27,9 +27,13 @@ export function useDecisions(sessionId:string){
     async function refresh(){
       const ticket=++version
       try{
-        const rows=await api.list(sessionId)
+        const sessions=(await window.moon.listSessions()).filter(row=>row.project===project)
+        if(!sessions.some(row=>row.id===sessionId))throw new Error()
+        const rows=(await Promise.all(sessions.map(async session=>
+          (await api.list(session.id)).filter(row=>row.sessionId===session.id)
+        ))).flat().sort((a,b)=>a.createdAt-b.createdAt)
         if(ticket!==version)return
-        setRecords(rows.filter(row=>row.sessionId===sessionId))
+        setRecords(rows)
         setError('')
       }catch{
         if(ticket===version)setError('결정 내역을 불러오지 못했습니다.')
@@ -40,7 +44,7 @@ export function useDecisions(sessionId:string){
     const off=window.moon.onChanged(refresh)
     void refresh()
     return ()=>{version++;off()}
-  },[sessionId])
+  },[sessionId,project])
   return {records,error,loaded}
 }
 
@@ -119,6 +123,11 @@ export function Decisions({project,provider,models,sessionId,ask,records,error,l
     {(error||failure) && <p role="alert">{error||failure}</p>}
     <p role="status">{!loaded?'결정을 불러오는 중…':error?'대기 수 확인 불가':'응답 대기 '+records.filter(row=>row.status==='waiting').length+'건'}</p>
     {records.map(row=>{
+      if(row.sessionId!==sessionId)return <div className="decision sharedDecision" key={row.id}>
+        <strong>{kinds[row.kind]} · {states[row.status]}</strong>
+        <h3>{row.title}</h3>
+        <small>다른 대화의 결정입니다. 원래 대화에서 확인하고 응답하세요.</small>
+      </div>
       const model=models.find(item=>item.id===row.modelId)
       const configure=row.kind==='configure'
       return <div className="decision" key={row.id}>
