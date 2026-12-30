@@ -7,8 +7,7 @@ import { runRetry } from '../../execution/service/retryService'
 import type { Registration } from '../../execution/dto/run'
 import { parsePlan, planPrompt } from '../domain/plan'
 import type { Task } from '../dto/task'
-import type { DecisionRequest } from "../../decision/dto/decision"
-import { permissionFor, selectModel } from '../../decision/domain/policy'
+import { permissionFor } from '../../decision/domain/policy'
 import type { DecisionStore } from '../../decision/service/decisionService'
 import { randomUUID } from 'node:crypto'
 import { runCoding } from '../../../infrastructure/llm/coding'
@@ -20,7 +19,7 @@ import type { createMetrics } from '../../metrics/service/metricsService'
 import type { Model } from '../../model/dto/model'
 
 type Recovery = ReturnType<DecisionStore['pendingCoding']> & { id:string }
-type Request = { recovery?:Recovery; expectedBase?:string; checkSelection?: () => void; project: string; rootId: string; directory: string; model: Model; prompt: string; planned?: boolean; automatic?: boolean; interruption?: AbortSignal }
+type Request = { recovery?:Recovery; expectedBase?:string; project: string; rootId: string; directory: string; model: Model; prompt: string; planned?: boolean; automatic?: boolean; interruption?: AbortSignal }
 type Approval = Request & { runId: string; preset: string }
 
 export function createCodingService(
@@ -28,7 +27,7 @@ export function createCodingService(
   models: () => Model[], budget: Pick<ReturnType<typeof createBudget>, 'check'>, metrics: Pick<ReturnType<typeof createMetrics>, 'record'>,
   decisions: DecisionStore, shutdown: AbortSignal,
   generate?: (modelId: string, prompt: string, signal: AbortSignal) => Promise<{ text: string; breakdown?: TokenBreakdown; tokens: number | null }>,
-  compare?: (project: string, registration: Registration) => Pick<DecisionRequest, 'requiredDifficulty' | 'recommendations'> | undefined,
+  _reserved?: undefined,
   reviewSetup?: (runId:string) => ReviewSetup | undefined,
   verification?: {settings: ReturnType<typeof createProjects>['getVerification']; storageRoot:string},
   online: () => boolean = () => false
@@ -50,7 +49,6 @@ export function createCodingService(
   function validate(input: Request) {
     shutdown.throwIfAborted()
     input.interruption?.throwIfAborted()
-    input.checkSelection?.()
     const { project, rootId, directory, model } = input
     if (projects.resolveWorkspace(project, '.') !== directory) throw new Error('작업 폴더가 변경되었습니다.')
     const current = models().find(item => item.id === model.id)
@@ -304,8 +302,12 @@ export function createCodingService(
     }
     if (active.has(rootId)) throw new Error('이미 편집을 요청했습니다.')
     const model = models().find(item => item.id === root.modelId)
-    if (!model || model.provider !== root.provider || model.model !== root.modelName)
-      throw new Error('CLI 모델로 새 대화를 진행한 후 편집하세요.')
+    if (!model || model.mode !== 'cli' || model.provider !== root.provider || model.model !== root.modelName) {
+      const reason = '요청 시점의 CLI 모델 설정을 확인하고 새 대화를 진행하세요.'
+      if (registration && decisions.settings(project).selfDrive)
+        decisions.receive(root.sessionId, 'model-' + registration.sourceId, '작업 모델 선택', {kind:'model',reason}, '')
+      throw new Error(reason)
+    }
     const directory = projects.resolveWorkspace(project, '.')
     const request: Request = { project, rootId, directory, model, prompt: recovery?.binding.prompt ?? registration?.prompt ?? root.prompt, planned, interruption,
       recovery,expectedBase:recovery?.base,
@@ -316,41 +318,20 @@ export function createCodingService(
     const job = previous.then(async () => {
       interruption?.throwIfAborted()
       shutdown.throwIfAborted()
-      if (registration) {
-        const candidates = () => {
-          const policy = decisions.settings(project)
-          const data = compare?.(project, registration)
-          const eligible = models().filter(m => m.mode === 'cli' &&
-            (m.provider === root.provider || runs.allowsHistory(sessionId, m.provider)))
-          const action: DecisionRequest = { kind:'model', requiredDifficulty:data?.requiredDifficulty,
-            recommendations:data?.recommendations?.filter(r => eligible.some(m => m.id === r.modelId)) }
-          const choice = selectModel(action, {selfDrive:true, allowedModelIds:policy.selfDrive
-            ? policy.allowedModelIds : eligible.map(m => m.id)}, root.modelId, eligible.map(m => m.id))
-          return { policy, action, selected:eligible.find(m => m.id === choice.modelId) }
-        }
-        const {policy, action, selected} = candidates()
-        if (policy.selfDrive !== request.automatic) throw new Error('Self Drive 설정이 변경되었습니다.')
-        if (policy.selfDrive || (selected && selected.id !== root.modelId)) {
-          const id = 'model-' + registration.sourceId
-          action.reason = selected ? '작업 모델 변경 · ' + selected.model :
-            !policy.allowedModelIds.length ? '허용 모델 목록이 비어 있습니다. 프로젝트의 허용 모델을 선택하세요.' :
-            '난이도·능력·예상 비용 정보가 미제공이거나 조건에 맞는 허용 모델이 없어 자동 선택을 보류했습니다.'
-          const binding = selected && {ownerKey:randomUUID(), project, prompt:request.prompt,
-            modelId:selected.id, provider:selected.provider, mode:selected.mode}
-          const [record] = decisions.receive(sessionId, id, '작업 모델 선택', action, selected?.id ?? root.modelId, binding)
-          if (!selected || !binding) throw new Error(action.reason)
-          request.model = selected
-          request.checkSelection = () => {
-            if (candidates().selected?.id !== selected.id) throw new Error('모델 선택 조건이 변경되었습니다.')
-          }
-          if (!policy.selfDrive) {
-            if (record.status !== 'waiting' || !await decisions.waitForApproval(sessionId,id,interruption ?? shutdown))
-              throw new Error('모델 변경을 취소했습니다.')
-            validate(request)
-            decisions.claimContinuation(sessionId,id,action,selected.id,binding)
-          } else if (record.status !== 'automatic' || record.modelId !== selected.id)
-            throw new Error('자동 모델 선택을 확인하세요.')
-        }
+      if (registration && request.automatic) {
+        const policy = decisions.settings(project)
+        if (!policy.selfDrive) throw new Error('Self Drive 설정이 변경되었습니다.')
+        // The queued run already resolved role, session and default in that order.
+        const valid = models().some(m => m.id === model.id && m.mode === 'cli' &&
+          m.provider === root.provider && m.model === root.modelName)
+        const reason = !valid ? '요청 시점의 모델 설정을 확인하세요.' :
+          !policy.allowedModelIds.length ? '허용 모델 목록이 비어 있습니다.' :
+          !policy.allowedModelIds.includes(model.id) ? '설정 모델이 이 프로젝트에서 허용되지 않았습니다.' :
+          (root.role ?? '대화') + ' · ' + model.model
+        const [record] = decisions.receive(sessionId, 'model-' + registration.sourceId,
+          '작업 모델 선택', {kind:'model',reason}, valid ? model.id : '')
+        if (!valid || record.status !== 'automatic' || record.modelId !== model.id)
+          throw new Error(reason + ' 프로젝트 모델 설정을 확인하세요.')
       }
       validate(request)
       let tasks: Task[]

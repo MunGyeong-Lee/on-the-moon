@@ -25,19 +25,7 @@ export function selectModel(request: DecisionRequest, policy: ProjectPolicy,
   if (request.kind !== 'model') return { decision: 'waiting' }
 
   const allowed = policy.allowedModelIds
-  const candidates = registered.filter(id => Array.isArray(allowed) && allowed.includes(id))
-  if (!candidates.length) return { decision: 'configure' }
-  const required = request.requiredDifficulty
-  if (required === undefined || !Number.isFinite(required) || required < 0) return { decision: 'configure' }
-  let cheapest: string | undefined
-  let minimum = Infinity
-  for (const { modelId, capability, cost } of request.recommendations ?? []) {
-    if (!candidates.includes(modelId) || capability === undefined || !Number.isFinite(capability) ||
-        capability < required || cost === undefined || !Number.isFinite(cost) || cost < 0) continue
-    if (cost < minimum) {
-      minimum = cost
-      cheapest = modelId
-    }
-  }
-  return cheapest ? { decision: 'ready', modelId: cheapest } : { decision: 'configure' }
+  if (typeof currentModelId !== 'string' || !currentModelId.trim() || !registered.includes(currentModelId)
+      || !Array.isArray(allowed) || !allowed.includes(currentModelId)) return { decision: 'configure' }
+  return { decision: 'ready', modelId: currentModelId }
 }
