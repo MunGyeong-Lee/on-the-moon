@@ -1,3 +1,5 @@
+import { registerRetentionController } from './modules/retention/controller/retentionController'
+import { createRetention } from './modules/retention/service/retentionService'
 import { registerMetricsController } from './modules/metrics/controller/metricsController'
 import { stopCliCalls } from './infrastructure/llm/cli'
 import { createCodingService } from './modules/orchestration/service/codingService'
@@ -125,6 +127,13 @@ else {
         detail:[url, project, '선택 기간의 호출 시각, 토큰 수와 가명 식별자만 전송합니다.'].join('\n')
       })
       return result.response===1 && !shutdown.signal.aborted
+    })
+    const retention = createRetention(db)
+    registerRetentionController(handle, {
+      remove(input) {
+        if (shutdown.signal.aborted || metrics.trendBusy(input.project)) throw new Error('처리 중')
+        retention.remove(input)
+      }
     })
     registerProjectController(handle, projects)
     registerStorage(handle, createAppState(db))

@@ -48,6 +48,7 @@ export function createMetrics(repository: ReturnType<typeof createMetricsReposit
   const configuring = new Set<string>()
   return {
     address: repository.address,
+    trendBusy: (project: string) => configuring.has(project) || pending.has(project),
     async configure(project:string, raw:string|null, confirm:(url:string)=>Promise<boolean>) {
       if (configuring.has(project)) throw new Error('이미 확인 중입니다.')
       const target = raw === null ? null : normalizeAddress(raw)

@@ -158,3 +158,23 @@ it('keeps unknown, zero and failed trend reads distinct across projects', () => 
   expect(() => metrics.trend(period)).toThrow(/unavailable/)
   expect(() => metrics.recoverTrend({ ...period, to: 0 })).toThrow(/period/)
 })
+
+it('blocks deletion only while the target project confirms or reads a trend', async () => {
+  const db = new DatabaseSync(':memory:')
+  try {
+    const metrics = createMetrics(createMetricsRepository(db))
+    const target = 'http://127.0.0.1:9876'
+    await metrics.configure('p', target, async () => {
+      expect(metrics.trendBusy('p')).toBe(true)
+      expect(metrics.trendBusy('other')).toBe(false)
+      return true
+    })
+    expect(metrics.trendBusy('p')).toBe(false)
+    // No samples, so syncTrend returns without any network request.
+    const load = metrics.loadTrend({project:'p',from:0,to:10})
+    expect(metrics.trendBusy('p')).toBe(true)
+    expect(metrics.trendBusy('other')).toBe(false)
+    expect(await load).toEqual([])
+    expect(metrics.trendBusy('p')).toBe(false)
+  } finally { db.close() }
+})
