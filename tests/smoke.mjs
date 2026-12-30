@@ -68,7 +68,8 @@ try {
         if (input.startsWith('요청을 실행하거나 파일을 변경하지 말고')) return socket.end(JSON.stringify(proposal))
         const context = input.startsWith('한 번의 응답으로') ? JSON.parse(input.split('\n').at(-1)) : null
         await writeFile(base + '.stdin', context?.prompt ?? input)
-        if (input.startsWith('다음 자료만 읽고 검수하세요.')) return socket.end(typeof inspectionReply==='function' ? inspectionReply(input) : inspectionReply)
+        if (input.startsWith('다음 자료만 읽고 검수하세요.')) return socket.end(typeof inspectionReply==='function' ? await inspectionReply(input) : inspectionReply)
+        if (context?.prompt.includes('로그인 변경 ')) return socket.end(JSON.stringify({kind:'change',answer:'변경',targetId:context.tasks.find(t=>t.status==='review')?.id,prompt:context.prompt.split('로그인 변경 ').at(-1)}))
         if (context?.prompt.endsWith('세션 인증은 어떻게 동작해?')) return socket.end(JSON.stringify({kind:'answer',answer:'설명'}))
         if (context?.prompt.endsWith('로그인 화면을 세션 인증으로 구현해줘.')) return socket.end(JSON.stringify({kind:'create',answer:'구현 요청',prompt:'세션 인증 로그인'}))
         if (context?.prompt.endsWith('설계만 정하자. 구현은 나중에.')) return socket.end(JSON.stringify({kind:'design',answer:'설계 기록'}))
@@ -1445,7 +1446,7 @@ esac
       }
     }
     await turn('세션 인증은 어떻게 동작해?','answer',0)
-    await turn('로그인 화면을 세션 인증으로 구현해줘.','create',1)
+    const registered=await turn('로그인 화면을 세션 인증으로 구현해줘.','create',1)
     await approval.waitFor({timeout:6000})
     await approval.locator('strong svg.lucide-message-circle-question-mark').waitFor()
     assert.equal(await approval.locator('strong').innerText(),'실행 승인 · 응답 대기')
@@ -1496,6 +1497,49 @@ esac
     await approval.getByRole('button',{name:'승인',exact:true}).click()
     await cards.filter({hasText:'보류'}).nth(3).waitFor()
     assert.equal(editCalls,0)
+    // A registration keeps its id across changes, but each edit belongs to one source turn.
+    await setPolicy(false,true,'ask')
+    const project='내 프로젝트'
+    const consent=await view.evaluate(([p,modelId])=>window.moon.workspace.confirmReview(p,
+      {modelId,provider:'openai',model:'intent',scope:'diff'}),[project,id])
+    const reviewApproval=view.locator('.decision').filter({hasText:'메인 검수'}).filter({hasText:'응답 대기'})
+    for(const phase of ['waiting','PASS','FAIL']){
+      await cards.filter({hasText:'변경 검토'}).waitFor()
+      const rows=await view.evaluate(()=>window.moon.listRuns())
+      const task=rows.find(r=>r.registration?.id===registered).registration
+      assert.equal(task.status,'review')
+      const child=rows.find(r=>r.messageId===registered && r.revisionId===task.sourceId)
+      const review=await view.evaluate(args=>window.moon.orchestration.review(...args),[project,child.id])
+      const inspect=()=>view.evaluate(args=>window.moon.orchestration.inspect(...args),
+        [project,child.id,review.revision,JSON.stringify(consent)])
+      const sent=Promise.withResolvers()
+      const reply=Promise.withResolvers()
+      let calls=0
+      inspectionReply=()=>{calls++;sent.resolve();return reply.promise}
+      const result=assert.rejects(inspect(),/요구사항이 변경/)
+      const approveReview=()=>reviewApproval.getByRole('button',{name:'승인',exact:true}).click()
+      await reviewApproval.waitFor()
+      if(phase!=='waiting'){
+        await approveReview()
+        assert.ok(await Promise.race([sent.promise.then(()=>true),delay(6000,false,{ref:false})]),'검수 전송 시간 초과')
+      }
+      assert.equal(await turn('로그인 변경 '+phase,'change',5),registered)
+      if(phase==='waiting')await approveReview()
+      reply.resolve(phase==='FAIL'?'FAIL':'PASS')
+      await result
+      await assert.rejects(inspect(),/요구사항이 변경/)
+      assert.equal(calls,Number(phase!=='waiting'))
+      const dashboard=await view.evaluate(project=>window.moon.dashboard({project,from:0,to:Date.now()+1}),project)
+      const details=dashboard.requests.find(row=>row.requestId===registered).details
+      assert.equal(details.filter(row=>row.runId===child.id && row.kind==='review').length,calls)
+      const finish=action=>view.evaluate(args=>window.moon.orchestration.finish(...args),[project,child.id,review.revision,action])
+      await assert.rejects(finish('apply'),/요구사항이 변경/)
+      await finish('discard')
+      await approval.getByRole('button',{name:phase==='FAIL'?'거절':'승인',exact:true}).click()
+    }
+    assert.equal(editCalls,2)
+    editCalls=0
+    inspectionReply='PASS'
     await app.close()
   }
   const budgetDir = join(dir, 'budget-restart')
