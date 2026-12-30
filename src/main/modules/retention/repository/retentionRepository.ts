@@ -33,6 +33,10 @@ export function createRetentionRepository(db: DatabaseSync) {
   }
 
   function clearMetrics(project: string) {
+    // The project checking an app-wide limit may differ from the owner of the call.
+    db.prepare(`DELETE FROM budget_events
+      WHERE json_extract(event,'$[0]')='unknown' AND json_array_length(event)=6
+        AND json_extract(event,'$[5]') IN (${calls})`).run(project)
     for (const table of ['trend_receipts', 'call_details'])
       db.prepare(`DELETE FROM ${table} WHERE call_id IN (${calls})`).run(project)
     db.prepare(`DELETE FROM budget_corrections WHERE callId IN (${calls})`).run(project)
@@ -44,6 +48,19 @@ export function createRetentionRepository(db: DatabaseSync) {
       db.prepare(`DELETE FROM ${table} WHERE requestId IN (${decisions})`).run(project)
     db.prepare(`DELETE FROM decisions WHERE sessionId IN (${sessions})`).run(project)
     db.prepare(`DELETE FROM session_provider_grants WHERE session_id IN (${sessions})`).run(project)
+    // Only an original run proves ownership. Keep unbound or conflicting task IDs.
+    const ownedTask = `json_type(setting,'$.project')='null'
+      AND json_extract(setting,'$.period')='task'
+      AND json_extract(setting,'$.runId') IN (
+        SELECT id FROM runs WHERE ${runProject}=$project
+          AND coalesce(json_extract(snapshot,'$.messageId'),id)=id
+        EXCEPT SELECT json_extract(snapshot,'$.messageId') FROM runs WHERE ${runProject} IS NOT $project
+        EXCEPT SELECT messageId FROM messages WHERE project IS NOT $project
+        EXCEPT SELECT run_id FROM call_usage WHERE project<>$project
+        EXCEPT SELECT request_id FROM call_details WHERE project<>$project
+      )`
+    for (const table of ['budget_limits', 'budget_events'])
+      db.prepare(`DELETE FROM ${table} WHERE ${ownedTask}`).run({ $project: project })
     // Global limits can also emit task and unknown-usage events tied to a project.
     db.prepare(`DELETE FROM budget_events WHERE json_extract(setting,'$.project')=?
       OR json_extract(event,'$[0][0]')=?
