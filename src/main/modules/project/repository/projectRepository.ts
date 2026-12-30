@@ -51,13 +51,15 @@ export function createProjectRepository(db: DatabaseSync) {
       return db.prepare('SELECT path, identity FROM project_workspaces WHERE project=?')
         .get(project) as { path: string, identity: string } | undefined
     },
-    saveWorkspace(project: string, path: string, identity: string) {
-      db.prepare(`INSERT INTO project_workspaces(project,path,identity) VALUES(?,?,?)
+    saveWorkspace(project: string, mainId: string, path: string, identity: string) {
+      return db.prepare(`INSERT INTO project_workspaces(project,path,identity)
+        SELECT name, ?, ? FROM projects WHERE name=? AND mainId=?
         ON CONFLICT(project) DO UPDATE SET path=excluded.path, identity=excluded.identity`)
-        .run(project, path, identity)
+        .run(path, identity, project, mainId).changes === 1
     },
     find(name: string) {
-      return db.prepare('SELECT * FROM projects WHERE name=?').get(name)
+      return db.prepare('SELECT * FROM projects WHERE name=?').get(name) as
+        { name: string; mainId: string; queueId: string } | undefined
     },
     insertIfMissing(name: string, mainId: string, queueId: string) {
       db.prepare('INSERT INTO projects VALUES(?,?,?) ON CONFLICT(name) DO NOTHING')

@@ -223,3 +223,53 @@ it('keeps the confirmed review scope only for the selected project and folder ac
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+it.each(['pick', 'confirm'] as const)('rejects stale %s results after deletion with or without name reuse', async phase => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'moon-workspace-owner-')))
+  const db = new DatabaseSync(join(root, 'db'))
+  try {
+    db.exec('PRAGMA foreign_keys=ON')
+    const repo = createProjectRepository(db)
+    const projects = createProjects(repo)
+    const fresh = join(root, 'fresh')
+    const stale = join(root, 'stale')
+    mkdirSync(fresh)
+    mkdirSync(stale)
+    const settings = { enabled: true, file: '/bin/cat', args: [] }
+    const consent = { modelId: 'm', provider: 'openai', model: 'mock', scope: 'paths' }
+    for (const recreate of [false, true]) {
+      const original = projects.ensure('A')
+      if (phase === 'confirm') await projects.chooseWorkspace('A', async () => root, async () => true)
+      async function removeOriginal() {
+        db.prepare('DELETE FROM projects WHERE mainId=?').run(original.mainId)
+        if (!recreate) return
+        const next = createProjects(repo)
+        expect(next.ensure('A').mainId).not.toBe(original.mainId)
+        await next.chooseWorkspace('A', async () => fresh, async () => true)
+        next.saveVerification('A', settings)
+        next.confirmReview('A', consent)
+      }
+      const confirm = vi.fn(async () => {
+        await removeOriginal()
+        return true
+      })
+      await expect(projects.chooseWorkspace('A', async () => {
+        if (phase === 'pick') await removeOriginal()
+        return stale
+      }, confirm)).rejects.toThrow('프로젝트가 삭제되거나 변경')
+      expect(confirm).toHaveBeenCalledTimes(phase === 'confirm' ? 1 : 0)
+      expect(repo.saveWorkspace('A', original.mainId, stale, 'obsolete')).toBe(false)
+      if (!recreate) {
+        expect(repo.find('A')).toBeUndefined()
+        expect(repo.workspace('A')).toBeUndefined()
+      } else {
+        expect(projects.getWorkspace('A')).toBe(fresh)
+        expect(projects.getVerification('A')).toEqual(settings)
+        expect(projects.getReviewConsent('A')).toEqual(consent)
+      }
+    }
+  } finally {
+    db.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
