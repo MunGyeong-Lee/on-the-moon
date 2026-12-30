@@ -1,4 +1,4 @@
-import type { VerificationSettings } from '../../../../shared'
+import type { ReviewConsent, VerificationSettings } from '../../../../shared'
 import { lstatSync, realpathSync } from 'node:fs'
 import { isAbsolute, join, sep } from 'node:path'
 import type { createProjectRepository } from '../repository/projectRepository'
@@ -76,7 +76,20 @@ export function createProjects(repo: ReturnType<typeof createProjectRepository>)
     return settings
   }
 
-  return { ensure, find, getWorkspace, chooseWorkspace, resolveWorkspace, getVerification, saveVerification }
+  function getReviewConsent(project: string): ReviewConsent | null {
+    if (!getWorkspace(project)) return null
+    const stored = repo.reviewConsent(project)
+    return stored === undefined ? null : reviewConsent(JSON.parse(stored))
+  }
+
+  function confirmReview(project: string, value: unknown): ReviewConsent {
+    if (!getWorkspace(project)) throw new Error('작업 폴더를 선택하세요.')
+    const selection = reviewConsent(value)
+    repo.confirmReview(project, JSON.stringify(selection))
+    return selection
+  }
+
+  return { getReviewConsent, confirmReview, ensure, find, getWorkspace, chooseWorkspace, resolveWorkspace, getVerification, saveVerification }
 }
 
 function verificationSettings(value: unknown): VerificationSettings {
@@ -113,4 +126,16 @@ function directoryIdentity(path: string) {
   } catch {
     throw new Error('작업 폴더를 찾을 수 없거나 심볼릭 링크가 포함되어 있습니다.')
   }
+}
+
+function reviewConsent(value: unknown): ReviewConsent {
+  if (value && typeof value === 'object' && !Array.isArray(value) &&
+      Object.keys(value).sort().join() === 'model,modelId,provider,scope') {
+    const { modelId, model, provider, scope } = value as ReviewConsent
+    if ([modelId, model].every(field => typeof field === 'string' && field.length > 0 &&
+        field.length <= 256 && field.trim() === field && !field.includes('\0')) &&
+        (provider === 'openai' || provider === 'anthropic' || provider === 'gemini') &&
+        (scope === 'paths' || scope === 'diff')) return { modelId, model, provider, scope }
+  }
+  throw new Error('검수 모델과 범위를 확인하세요.')
 }

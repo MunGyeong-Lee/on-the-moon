@@ -192,3 +192,34 @@ it('rejects malformed verification IPC without replacing a saved command', async
     db.close()
   }
 })
+
+it('keeps the confirmed review scope only for the selected project and folder across restart', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'moon-review-')))
+  const path = join(root, 'review.sqlite')
+  let db = new DatabaseSync(path)
+  try {
+    let projects = createProjects(createProjectRepository(db))
+    const selection = { modelId: 'm', provider: 'openai', model: 'mock', scope: 'paths' }
+    for (const name of ['A', 'B']) {
+      projects.ensure(name)
+      expect(() => projects.confirmReview(name, selection)).toThrow()
+      await projects.chooseWorkspace(name, async () => root, async () => true)
+    }
+    projects.confirmReview('A', selection)
+    db.close()
+    db = new DatabaseSync(path)
+    projects = createProjects(createProjectRepository(db))
+    for (const invalid of [null, { scope: 'all' }, { provider: 'api' }, { modelId: '' }, { extra: true }])
+      expect(() => projects.confirmReview('A', invalid && { ...selection, ...invalid })).toThrow()
+    expect(projects.getReviewConsent('A')).toEqual(selection)
+    expect(projects.getReviewConsent('B')).toBeNull()
+    projects.confirmReview('A', { ...selection, scope: 'diff' })
+    expect(projects.getReviewConsent('A')?.scope).toBe('diff')
+    mkdirSync(join(root, 'other'))
+    await projects.chooseWorkspace('A', async () => join(root, 'other'), async () => true)
+    expect(projects.getReviewConsent('A')).toBeNull()
+  } finally {
+    db.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})

@@ -25,6 +25,8 @@ const moon: Moon = {
       ipcRenderer.invoke('orchestration:finish', project, runId, revision, action)
   },
   workspace: {
+    getReviewConsent: project => ipcRenderer.invoke('workspace:getReviewConsent', project),
+    confirmReview: (project, selection) => ipcRenderer.invoke('workspace:confirmReview', project, selection),
     getVerification: project => ipcRenderer.invoke('workspace:getVerification', project),
     saveVerification: (project, value) => ipcRenderer.invoke('workspace:saveVerification', project, value),
     get: project => ipcRenderer.invoke('workspace:get', project),
